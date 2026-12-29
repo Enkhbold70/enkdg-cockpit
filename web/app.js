@@ -260,7 +260,7 @@ function renderToReview() {
     const approvals = r.approvedBy.length ? `approved by ${r.approvedBy.join(', ')}` : 'no approvals yet';
     let side;
     if (r.enough) side = pill(`${r.devApprovals} approvals · enough`, 'green', 'Two developer approvals: no more review needed');
-    else if (busy) side = pill('Reviewing…', 'blue');
+    else if (busy) side = el('a', { href: '#sessions' }, pill(`Reviewing · ${ago(busy.createdAt).replace(' ago', '')}`, 'blue', `Last activity ${ago(busy.updatedAt)}`));
     else side = el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'review.run', 'data-pr': r.pr,
       'data-confirm': `Review ${r.pr} now with /review-queue? It posts Request changes or Comment on GitHub by itself; an approval is only queued for your OK.` },
       mine && !atHead ? 'Review again' : 'Review now');
@@ -384,7 +384,8 @@ function renderSessions(d) {
     const p = s.pending;
     return el('div', { class: `session ${s.status}` },
       el('div', { class: 'head' }, el('b', {}, s.title), pill(label, cls),
-        el('span', { class: 'muted small' }, [s.model?.replace(/^claude-/, ''), s.effort, s.costUsd ? `$${s.costUsd.toFixed(2)}` : '', ago(s.updatedAt)].filter(Boolean).join(' · '))),
+        el('span', { class: 'muted small' }, [s.model?.replace(/^claude-/, ''), s.effort, s.costUsd ? `$${s.costUsd.toFixed(2)}` : '',
+          `started ${ago(s.createdAt)}`, s.live && `last activity ${ago(s.updatedAt)}`].filter(Boolean).join(' · '))),
       el('div', { class: 'small' }, s.message || ''),
       p ? el('div', { class: 'perm' },
         el('div', {}, 'Asks to use ', el('b', {}, p.tool)),
