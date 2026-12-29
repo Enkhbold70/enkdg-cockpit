@@ -89,6 +89,23 @@ export const COMMANDS: Record<string, Command> = {
       return { session: s.id };
     },
   },
+  // Stops a review and removes the review-queue run.lock it took, so the scheduled job is not blocked for 3 hours.
+  'review.cancel': {
+    confirm: true,
+    run(ctx, p) {
+      const s = ctx.host.get(str(p, 'id'));
+      if (s.kind !== 'review' || !s.subject) throw new Error('Not a review session.');
+      if (ctx.host.isLive(s)) ctx.host.stop(s.id, 'Cancelled by you');
+      const pr = s.subject.replace(/^review:/, '');
+      const lock = path.join(ctx.cfg.ticketLogs, 'scratchpad', 'review-queue', 'run.lock');
+      if (!fs.existsSync(lock)) return { lock: 'none' };
+      const text = fs.readFileSync(lock, 'utf8');
+      const ours = new RegExp(`target=${pr.replace(/[.#-]/g, '\\$&')}(\\s|$)`).test(text) && fs.statSync(lock).mtimeMs >= Date.parse(s.createdAt) - 1000;
+      if (!ours) return { lock: 'kept (held by another run)' };
+      fs.unlinkSync(lock);
+      return { lock: 'removed' };
+    },
+  },
   'session.send': { confirm: false, run(ctx, p) { ctx.host.send(str(p, 'id'), str(p, 'text')); } },
   'session.permission': {
     confirm: false,

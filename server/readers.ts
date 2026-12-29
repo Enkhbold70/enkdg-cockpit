@@ -236,12 +236,15 @@ export function readReviewQueue(cfg: Config): Section<ReviewQueueView> {
 export interface ReviewRequest {
   pr: string; repo: string; number: number; title: string; url: string; author: string; head: string; updatedAt: string;
   approvedBy: string[]; changesBy: string[]; devApprovals: number; enough: boolean;
+  /** My latest review on GitHub, dismissed ones included (a push dismisses stale approvals). */
+  myLast?: { state: string; at: string; commit: string };
 }
 
 const REQUESTS_QUERY = `query($q: String!) { viewer { login }
   search(query: $q, type: ISSUE, first: 50) { nodes { ... on PullRequest {
     number title url isDraft headRefOid updatedAt author { login } repository { name owner { login } }
-    latestOpinionatedReviews(first: 50) { nodes { state author { login } } } } } } }`;
+    latestOpinionatedReviews(first: 50) { nodes { state author { login } } }
+    reviews(last: 100) { nodes { state submittedAt author { login } commit { oid } } } } } } }`;
 
 let teamCache: { at: number; members: Set<string> } | null = null;
 
@@ -263,22 +266,31 @@ async function developers(cfg: Config): Promise<Set<string> | null> {
 
 export async function readReviewRequests(cfg: Config): Promise<Section<ReviewRequest[]>> {
   try {
-    const [res, devs] = await Promise.all([
+    // GitHub drops my review request once I review, so open PRs I reviewed are read too.
+    const [res, reviewedRes, devs] = await Promise.all([
       gh(cfg, ['api', 'graphql', '-f', `query=${REQUESTS_QUERY}`, '-f', 'q=is:pr is:open review-requested:@me archived:false']),
+      gh(cfg, ['api', 'graphql', '-f', `query=${REQUESTS_QUERY}`, '-f', 'q=is:pr is:open reviewed-by:@me -author:@me archived:false']),
       developers(cfg),
     ]);
     const items: ReviewRequest[] = [];
-    for (const n of res.data?.search?.nodes ?? []) {
+    const seen = new Set<string>();
+    for (const n of [...(res.data?.search?.nodes ?? []), ...(reviewedRes.data?.search?.nodes ?? [])]) {
       if (!n?.number || n.isDraft) continue;
+      const key = `${n.repository?.owner?.login}/${n.repository?.name}#${n.number}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
       const author = n.author?.login ?? '';
       const reviews: { state: string; author?: { login: string } }[] = n.latestOpinionatedReviews?.nodes ?? [];
       const by = (s: string) => reviews.filter(r => r.state === s && r.author?.login && r.author.login !== author).map(r => r.author!.login);
       const approvedBy = by('APPROVED');
       const devApprovals = approvedBy.filter(l => !devs || devs.has(l.toLowerCase())).length;
+      const me = res.data?.viewer?.login;
+      const my = (n.reviews?.nodes ?? []).filter((x: any) => x.author?.login === me && x.state !== 'PENDING').pop();
       items.push({
         pr: `${n.repository.name}#${n.number}`, repo: `${n.repository.owner.login}/${n.repository.name}`, number: n.number,
         title: n.title, url: n.url, author, head: n.headRefOid, updatedAt: n.updatedAt,
         approvedBy, changesBy: by('CHANGES_REQUESTED'), devApprovals, enough: devApprovals >= cfg.reviewApprovalsEnough,
+        myLast: my ? { state: my.state, at: my.submittedAt, commit: my.commit?.oid ?? '' } : undefined,
       });
     }
     items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));

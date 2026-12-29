@@ -39,6 +39,25 @@ test('review.run refuses a PR with enough approvals, a bad name, no confirmation
   assert.equal(started.length, 0);
 });
 
+test('review.cancel stops the session and removes only its own review lock', () => {
+  const { c, root } = ctx();
+  const created = new Date(Date.now() - 60_000).toISOString();
+  const sessions: any = { R1: { id: 'R1', kind: 'review', subject: 'review:rp-x#5', createdAt: created } };
+  const stopped: string[] = [];
+  c.host = { get: (id: string) => sessions[id], isLive: () => true, stop: (id: string) => stopped.push(id) } as any;
+  (c.cfg as any).ticketLogs = root;
+  const dir = path.join(root, 'scratchpad', 'review-queue');
+  fs.mkdirSync(dir, { recursive: true });
+  const lock = path.join(dir, 'run.lock');
+  fs.writeFileSync(lock, 'start=x pid=1 target=rp-x#50\n');
+  assert.deepEqual(runCommand(c, 'review.cancel', { id: 'R1' }, true), { lock: 'kept (held by another run)' });
+  assert.ok(fs.existsSync(lock));
+  fs.writeFileSync(lock, 'start=x pid=1 target=rp-x#5\n');
+  assert.deepEqual(runCommand(c, 'review.cancel', { id: 'R1' }, true), { lock: 'removed' });
+  assert.ok(!fs.existsSync(lock));
+  assert.deepEqual(stopped, ['R1', 'R1']);
+});
+
 test('unknown commands are rejected', () => {
   const { c } = ctx();
   assert.throws(() => runCommand(c, 'shell.exec', {}, true), /Unknown command/);

@@ -218,8 +218,18 @@ function renderCi(d) {
 
 // ---------------------------------------------------------------- pull requests: tabs
 let prTab = 'review';
-const myReview = pr => (S.reviews?.items?.reviewed || []).find(x => x.pr === pr);
+// My review of a requested PR: GitHub's latest review first (manual ones too), then the auto-review state.
+const GH_VERDICT = { APPROVED: 'APPROVE', CHANGES_REQUESTED: 'REQUEST_CHANGES', COMMENTED: 'COMMENT' };
+function myReview(pr) {
+  const auto = (S.reviews?.items?.reviewed || []).find(x => x.pr === pr);
+  const r = (S.requests?.items || []).find(x => x.pr === pr), gh = r?.myLast;
+  if (gh && GH_VERDICT[gh.state] && (!auto || gh.commit === r.head || auto.sha !== r.head)) {
+    return { pr, verdict: GH_VERDICT[gh.state], sha: gh.commit, at: gh.at, url: auto?.sha === gh.commit ? auto.url : r.url };
+  }
+  return auto;
+}
 const reviewedAtHead = r => { const m = myReview(r.pr); return !!m && !!r.head && m.sha === r.head; };
+const dismissed = r => r.myLast?.state === 'DISMISSED' && !reviewedAtHead(r);
 const reviewing = pr => (S.sessions || []).find(s => s.live && s.subject === `review:${pr}`);
 
 function renderPrs(d) {
@@ -233,11 +243,25 @@ function renderPrs(d) {
   else renderToReview();
 }
 
+// Live progress of a running session: phase, step count, current action, elapsed time.
+function phase(s) {
+  const m = s.message || '';
+  if (/post\.ps1|pulls\/\d+\/reviews|Posting|posted/i.test(m)) return 'Posting the review';
+  if (/body-|Write ·|write the review/i.test(m)) return 'Writing the review';
+  if ((s.steps || 0) <= 2) return 'Starting';
+  return 'Checking the change';
+}
+const progress = s => el('div', { class: 'progress' },
+  el('div', { class: 'small' }, el('b', {}, phase(s)), ` · step ${s.steps || 0} · ${ago(s.createdAt).replace(' ago', '')} so far · last activity ${ago(s.updatedAt)}`),
+  el('div', { class: 'muted small ellipsis', title: s.message }, s.message || ''),
+  el('div', { class: 'bar-live' }, el('span', {})));
+
 // One status per requested PR; it drives the dot colour.
 const PR_STATE = {
   reviewing: ['blue pulse', 'Reviewing now'], failed: ['red pulse', 'Last review run failed'],
   changes: ['red', 'I requested changes'], comment: ['blue', 'I commented'], approved: ['green', 'Approved'],
   enough: ['green', 'Enough approvals'], stale: ['amber', 'New commits since my review'], todo: ['amber', 'Needs my review'],
+  dismissed: ['amber', 'My review was dismissed by new commits'],
 };
 function prState(r) {
   if (reviewing(r.pr)) return 'reviewing';
@@ -246,6 +270,7 @@ function prState(r) {
   const mine = myReview(r.pr);
   if (mine && reviewedAtHead(r)) return mine.verdict === 'REQUEST_CHANGES' ? 'changes' : mine.verdict === 'APPROVE' ? 'approved' : 'comment';
   if (r.enough) return 'enough';
+  if (dismissed(r)) return 'dismissed';
   return mine ? 'stale' : 'todo';
 }
 
@@ -260,27 +285,45 @@ function renderToReview() {
     const approvals = r.approvedBy.length ? `approved by ${r.approvedBy.join(', ')}` : 'no approvals yet';
     let side;
     if (r.enough) side = pill(`${r.devApprovals} approvals · enough`, 'green', 'Two developer approvals: no more review needed');
-    else if (busy) side = el('a', { href: '#sessions' }, pill(`Reviewing · ${ago(busy.createdAt).replace(' ago', '')}`, 'blue', `Last activity ${ago(busy.updatedAt)}`));
+    else if (busy) side = [el('a', { href: '#sessions' }, pill(`Reviewing · ${ago(busy.createdAt).replace(' ago', '')}`, 'blue', `Last activity ${ago(busy.updatedAt)}`)),
+      el('button', { type: 'button', class: 'ghost sm danger', 'data-cmd': 'review.cancel', 'data-id': busy.id,
+        'data-confirm': `Cancel the review of ${r.pr}? Nothing is posted if it has not reached the posting step.` }, 'Cancel')];
     else side = el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'review.run', 'data-pr': r.pr,
       'data-confirm': `Review ${r.pr} now with /review-queue? It posts Request changes or Comment on GitHub by itself; an approval is only queued for your OK.` },
-      mine && !atHead ? 'Review again' : 'Review now');
+      (mine && !atHead) || dismissed(r) ? 'Review again' : 'Review now');
     return el('div', { class: 'item', title: stateLabel }, el('span', { class: `dot ${dotCls}`, title: stateLabel, 'aria-label': stateLabel }),
       el('div', { class: 'main-col' },
         el('div', { class: 'title', title: r.title }, el('a', { href: r.url }, r.pr), ' ', r.title.replace(/^RPI-\d+:\s*/i, '')),
         el('div', { class: 'sub' }, [r.author, `updated ${ago(r.updatedAt)}`, `${r.devApprovals}/${need} dev approvals`, approvals,
           r.changesBy.length && `changes requested by ${r.changesBy.join(', ')}`,
-          mine && (atHead ? `my review: ${vLabel}` : `my ${vLabel} was on an older commit`)].filter(Boolean).join(' · '))),
+          dismissed(r) ? `my review of ${fmt(r.myLast.at)} was dismissed when new commits were pushed`
+            : mine && (atHead ? `my review: ${vLabel}` : `my ${vLabel} was on an older commit`)].filter(Boolean).join(' · ')),
+        busy ? progress(busy) : null),
       el('div', { class: 'side-col' }, mine && atHead ? pill(vLabel, vCls) : null, side));
   };
   const open = sec.items.filter(r => !r.enough && !reviewedAtHead(r));
-  const done = sec.items.filter(r => !open.includes(r));
+  const reviewed = sec.items.filter(r => reviewedAtHead(r));
+  const done = sec.items.filter(r => r.enough && !reviewedAtHead(r));
+  const lastRun = pr => (S.sessions || []).find(s => s.subject === `review:${pr}` && !s.live);
+  const finishedRow = r => {
+    const m = myReview(r.pr), [label, cls] = VERDICT[m.verdict] || [m.verdict, ''], run = lastRun(r.pr);
+    return el('div', { class: 'item' }, el('span', { class: `dot ${PR_STATE[prState(r)][0]}` }),
+      el('div', { class: 'main-col' },
+        el('div', { class: 'title', title: r.title }, el('a', { href: r.url }, r.pr), ' ', r.title.replace(/^RPI-\d+:\s*/i, '')),
+        el('div', { class: 'sub' }, [r.author, `head ${r.head.slice(0, 8)}`, m.at ? `reviewed ${ago(m.at)}` : run && `reviewed ${ago(run.updatedAt)}`,
+          run?.costUsd && `$${run.costUsd.toFixed(2)}`, `${r.devApprovals}/${need} dev approvals`].filter(Boolean).join(' · '))),
+      el('div', { class: 'side-col' }, m.url ? el('a', { href: m.url, class: 'small' }, 'open') : null,
+        run ? el('button', { type: 'button', class: 'ghost sm', 'data-log': run.id, 'data-goto': 'sessions' }, 'Log') : null, pill(label, cls)));
+  };
   fill('prs-list', errLine(sec),
-    el('div', { class: 'muted small legend' }, ['todo', 'reviewing', 'changes', 'comment', 'enough', 'failed'].map(k =>
+    el('div', { class: 'muted small legend' }, ['todo', 'reviewing', 'changes', 'comment', 'approved', 'failed'].map(k =>
       el('span', {}, el('span', { class: `dot ${PR_STATE[k][0].replace(' pulse', '')}` }), PR_STATE[k][1]))),
     el('div', { class: 'muted small' }, `Rule: ${need} developer approvals are enough; those PRs need no more review.`),
     el('div', { class: 'sub-head' }, 'Needs a review', pill(String(open.length), open.length ? 'amber' : '')),
     open.length ? open.map(row) : empty('Nothing to review.'),
-    done.length ? el('details', { class: 'fold' }, el('summary', {}, icon('chevron'), `${done.length} with enough approvals or reviewed at their head`),
+    el('div', { class: 'sub-head' }, 'Reviewed by me (current head)', pill(String(reviewed.length))),
+    reviewed.length ? reviewed.map(finishedRow) : empty('No finished reviews on the current heads.'),
+    done.length ? el('details', { class: 'fold' }, el('summary', {}, icon('chevron'), `${done.length} with enough approvals`),
       el('div', { class: 'stack' }, done.map(row))) : null,
     el('div', { class: 'muted small' }, `As of ${ago(sec.at)}`));
 }
@@ -386,7 +429,7 @@ function renderSessions(d) {
       el('div', { class: 'head' }, el('b', {}, s.title), pill(label, cls),
         el('span', { class: 'muted small' }, [s.model?.replace(/^claude-/, ''), s.effort, s.costUsd ? `$${s.costUsd.toFixed(2)}` : '',
           `started ${ago(s.createdAt)}`, s.live && `last activity ${ago(s.updatedAt)}`].filter(Boolean).join(' · '))),
-      el('div', { class: 'small' }, s.message || ''),
+      s.live ? progress(s) : el('div', { class: 'small' }, s.message || ''),
       p ? el('div', { class: 'perm' },
         el('div', {}, 'Asks to use ', el('b', {}, p.tool)),
         el('pre', {}, JSON.stringify(p.input, null, 2).slice(0, 3000)),
@@ -394,7 +437,8 @@ function renderSessions(d) {
           el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'session.permission', 'data-id': s.id, 'data-req': p.requestId, 'data-allow': '1' }, 'Allow'),
           el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'session.permission', 'data-id': s.id, 'data-req': p.requestId, 'data-allow': '0' }, 'Deny'))) : null,
       el('div', { class: 'actions' },
-        s.live ? el('button', { type: 'button', class: 'ghost sm danger', 'data-cmd': 'session.stop', 'data-id': s.id, 'data-confirm': `Stop ${s.title}?` }, 'Stop')
+        s.live ? el('button', { type: 'button', class: 'ghost sm danger', 'data-cmd': s.kind === 'review' ? 'review.cancel' : 'session.stop', 'data-id': s.id,
+          'data-confirm': s.kind === 'review' ? `Cancel ${s.title}?` : `Stop ${s.title}?` }, s.kind === 'review' ? 'Cancel' : 'Stop')
           : el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'session.remove', 'data-id': s.id }, 'Remove'),
         el('button', { type: 'button', class: 'ghost sm', 'data-log': s.id }, openLogs.has(s.id) ? 'Hide log' : 'Show log')),
       openLogs.has(s.id) ? el('div', { class: 'log', id: `log-${s.id}` }, el('div', { class: 'muted small' }, 'Loading…')) : null);
@@ -431,7 +475,11 @@ document.addEventListener('click', async e => {
   const tab = e.target.closest('[data-tab]');
   if (tab) { prTab = tab.dataset.tab; return render(); }
   const log = e.target.closest('[data-log]');
-  if (log) { const id = log.dataset.log; openLogs.has(id) ? openLogs.delete(id) : openLogs.add(id); return render(); }
+  if (log) {
+    const id = log.dataset.log;
+    if (log.dataset.goto) { openLogs.add(id); location.hash = log.dataset.goto; return render(); }
+    openLogs.has(id) ? openLogs.delete(id) : openLogs.add(id); return render();
+  }
   const b = e.target.closest('[data-cmd]');
   if (!b) return;
   const ds = b.dataset;
@@ -442,7 +490,8 @@ document.addEventListener('click', async e => {
   b.disabled = true;
   try {
     const r = await command(ds.cmd, params, !!ds.confirm);
-    toast(ds.cmd === 'review.run' ? `Review of ${ds.pr} started. Follow it under Sessions.` : 'Done.');
+    toast(ds.cmd === 'review.run' ? `Review of ${ds.pr} started.`
+      : ds.cmd === 'review.cancel' ? `Review cancelled. Review lock ${r?.lock || 'none'}.` : 'Done.');
     if (r?.session) openLogs.add(r.session);
   } catch (err) { toast(err.message, true); b.disabled = false; }
 });

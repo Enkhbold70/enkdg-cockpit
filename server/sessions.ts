@@ -17,6 +17,8 @@ export interface Session {
   pending: PendingPermission | null; costUsd: number; turns: number; env: Record<string, string>;
   /** End the process after the first finished turn (a one-off job such as one PR review). */
   oneShot?: boolean; subject?: string; permissionMode?: string;
+  /** Tool calls so far: the progress a long job can show. */
+  steps?: number;
 }
 export interface LogLine { at: string; kind: 'user' | 'text' | 'tool' | 'result' | 'system' | 'error' | 'permission'; text: string }
 
@@ -169,7 +171,7 @@ export class SessionHost extends EventEmitter {
       case 'assistant':
         for (const c of e.message?.content ?? []) {
           if (c.type === 'text' && c.text?.trim()) { this.log(s, 'text', c.text); this.set(s, { message: firstLine(c.text) }); }
-          if (c.type === 'tool_use') { const t = toolBrief(c.name, c.input); this.log(s, 'tool', t); this.set(s, { message: t }); }
+          if (c.type === 'tool_use') { const t = toolBrief(c.name, c.input); this.log(s, 'tool', t); this.set(s, { message: t, steps: (s.steps ?? 0) + 1 }); }
         }
         break;
       case 'control_request':

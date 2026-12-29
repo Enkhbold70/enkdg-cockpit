@@ -228,3 +228,11 @@ button.danger { color: var(--red); }
 /* toast */
 .toast { position: fixed; right: 20px; bottom: 20px; z-index: 10; max-width: 420px; background: var(--panel); border: 1px solid var(--brand); border-radius: 12px; padding: 10px 14px; box-shadow: var(--shadow); }
 .toast.bad { border-color: var(--red); color: var(--red); }
+
+/* live progress */
+.progress { display: grid; gap: 4px; margin-top: 6px; }
+.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar-live { height: 3px; border-radius: 3px; background: var(--blue-soft); overflow: hidden; }
+.bar-live span { display: block; width: 30%; height: 100%; background: var(--blue); border-radius: 3px; animation: slide 1.4s ease-in-out infinite; }
+@keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+@media (prefers-reduced-motion: reduce) { .bar-live span { animation: none; width: 100%; } }
