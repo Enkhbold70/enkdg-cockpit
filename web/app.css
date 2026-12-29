@@ -274,3 +274,6 @@ button:active:not(:disabled) { transform: translateY(1px); }
 .tabs-row { display: flex; align-items: flex-end; gap: 12px; margin: 2px 0 12px; border-bottom: 1px solid var(--line); }
 .tabs-row .tabs { margin: 0; border-bottom: 0; flex: 1; }
 #prs-filter { width: 240px; margin-bottom: 6px; }
+.kv { display: grid; grid-template-columns: 220px 1fr; gap: 12px; padding: 6px 2px; border-bottom: 1px solid var(--line); font-size: 13px; }
+#settings-filter { width: 260px; margin-left: auto; margin-right: 8px; }
+.fold > summary .pill { margin-left: 8px; }

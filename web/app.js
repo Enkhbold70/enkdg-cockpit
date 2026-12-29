@@ -13,6 +13,7 @@ const ICONS = {
   pr: ['M18 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M6 9v12', 'M13 6h3a2 2 0 0 1 2 2v7'],
   server: ['M4 3h16v8H4z', 'M4 13h16v8H4z', 'M8 7h.01', 'M8 17h.01'],
   clock: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z', 'M12 6v6l4 2'],
+  gear: ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z'],
   folder: ['M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2z'],
   check: ['M20 6 9 17l-5-5'],
   x: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z', 'M15 9l-6 6', 'M9 9l6 6'],
@@ -108,6 +109,7 @@ function renderNav(d) {
     ['schedules', 'clock', 'Schedules', d.schedBad.length || '', d.schedBad.length ? 'warn' : ''],
     ['vms', 'server', 'Lab VMs', `${d.vmsFree.length}/${d.vms.length}`, ''],
     ['repos', 'folder', 'Repositories', d.reposDirty.length || '', d.reposDirty.length ? 'warn' : ''],
+    ['settings', 'gear', 'Settings', (S.settings?.paths || []).filter(p => !p.exists && !p.note).length || '', 'warn'],
   ];
   const on = view();
   fill('nav', items.map(([id, ic, label, n, cls]) =>
@@ -115,7 +117,7 @@ function renderNav(d) {
 }
 
 // ---------------------------------------------------------------- views (one screen per nav entry)
-const VIEWS = { overview: '', tickets: 'Tickets', ci: 'CI queue', prs: 'Pull requests', sessions: 'Sessions', schedules: 'Schedules', vms: 'Lab VMs', repos: 'Repositories' };
+const VIEWS = { overview: '', tickets: 'Tickets', ci: 'CI queue', prs: 'Pull requests', sessions: 'Sessions', schedules: 'Schedules', vms: 'Lab VMs', repos: 'Repositories', settings: 'Settings' };
 const view = () => { const v = location.hash.slice(1); return v in VIEWS ? v : 'overview'; };
 function showView() {
   const v = view();
@@ -550,6 +552,17 @@ async function command(id, params, confirmed) {
   return body;
 }
 $('prs-filter').addEventListener('input', e => { prQuery = e.target.value.trim().toLowerCase(); render(); });
+$('settings-filter').addEventListener('input', e => { setQuery = e.target.value.trim().toLowerCase(); render(); });
+// Remember which folds are open so the 15 s refresh does not close them.
+document.addEventListener('toggle', e => {
+  const id = e.target.dataset?.fold;
+  if (id && !setQuery) e.target.open ? openFolds.add(id) : openFolds.delete(id);
+}, true);
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-copy]');
+  if (!b) return;
+  try { await navigator.clipboard.writeText(b.dataset.copy); toast('Copied.'); } catch { toast('Copy failed: select the text instead.', 'error'); }
+});
 
 document.addEventListener('click', async e => {
   const tab = e.target.closest('[data-tab]');
@@ -730,10 +743,61 @@ function renderRepos() {
       r.ahead == null ? pill('no upstream') : pill(`↑${r.ahead} ↓${r.behind}`, r.behind ? 'blue' : '')))));
 }
 
+// ---------------------------------------------------------------- settings (read-only)
+let setQuery = '';
+const openFolds = new Set(['paths', 'cockpit']);
+function fold(id, title, count, body) {
+  const d = el('details', { class: 'fold', 'data-fold': id }, el('summary', {}, icon('chevron'), title, count != null ? pill(String(count)) : null), el('div', { class: 'stack' }, ...[body].flat(3)));
+  if (openFolds.has(id) || setQuery) d.open = true;
+  return d;
+}
+const copyBtn = text => el('button', { type: 'button', class: 'ghost sm', 'data-copy': text, title: 'Copy path' }, 'Copy');
+function renderSettings() {
+  const s = S.settings;
+  if (!s) return fill('settings-list', skeleton(4));
+  const q = setQuery, hit = (...f) => !q || q.split(/\s+/).every(w => f.filter(Boolean).join(' ').toLowerCase().includes(w));
+  const kv = (k, v) => el('div', { class: 'kv' }, el('span', { class: 'muted' }, k), el('span', {}, v));
+  const c = s.cockpit;
+  const paths = s.paths.filter(p => hit(p.label, p.value)).map(p => el('div', { class: 'item' }, dot(p.exists ? 'green' : p.note ? 'amber' : 'red'),
+    el('div', { class: 'main-col' }, el('div', { class: 'title' }, p.label), el('div', { class: 'sub mono' }, p.value),
+      p.note || !p.exists ? el('div', { class: 'muted small' }, [!p.exists && 'missing', p.note].filter(Boolean).join(' · ')) : null),
+    el('div', { class: 'side-col' }, copyBtn(p.value))));
+  const models = Object.entries(c.models).filter(([k, m]) => hit(k, m.model)).map(([k, m]) => el('div', { class: 'item' },
+    el('div', { class: 'main-col' }, el('div', { class: 'title' }, k), el('div', { class: 'sub mono' },
+      [m.model, m.effort ? `effort ${m.effort}` : 'CLI default effort', m.permissionMode && `permission ${m.permissionMode}`].filter(Boolean).join(' · ')))));
+  const cockpit = [
+    kv('Port', String(c.port)), kv('Time zone', c.timeZone), kv('Live sessions at once', String(c.maxLive)),
+    kv('Approvals that are enough', String(c.reviewApprovalsEnough)), kv('Developer team', c.devTeam || 'not set (config.local.json)'),
+    kv('Relay stale after', `${c.relayStaleMinutes} min`), kv('Ticket idle after', `${c.ticketIdleHours} h`),
+    kv('Refresh (s)', Object.entries(c.refreshSeconds).map(([k, v]) => `${k} ${v}`).join(' · ')),
+    kv('Scheduled tasks', c.scheduledTasks.map(t => t.label || t.task).join(' · ')),
+    kv('Repositories', `${c.repos.length} (${c.repos.filter(r => !r.exists).length} missing)`),
+  ];
+  const groups = s.groups.map(g => {
+    const items = g.items.filter(e => hit(e.name, e.description, e.path, e.model));
+    if (q && !items.length) return null;
+    return fold(g.id, g.label, items.length, [
+      el('div', { class: 'muted small mono' }, g.root, ' ', copyBtn(g.root)),
+      g.error ? el('div', { class: 'err' }, g.error) : null,
+      items.length ? items.map(e => el('div', { class: 'item', title: e.path },
+        el('div', { class: 'main-col' }, el('div', { class: 'title' }, e.name, e.model ? pill(e.model) : null),
+          e.description ? el('div', { class: 'sub' }, e.description) : null,
+          el('div', { class: 'muted small mono ellipsis' }, e.path)),
+        el('div', { class: 'side-col' }, copyBtn(e.path)))) : empty(g.items.length ? 'No match.' : 'Nothing here.')]);
+  });
+  fill('settings-list', errLine(s),
+    el('div', { class: 'muted small' }, 'Read-only. The cockpit shows these files; edit them in your editor. Files under config\\ are listed by name only.'),
+    fold('paths', 'Paths', paths.length, paths),
+    fold('cockpit', 'Cockpit', null, cockpit),
+    fold('models', 'Models', models.length, models),
+    groups,
+    el('div', { class: 'muted small' }, `As of ${ago(s.at)}`));
+}
+
 function render() {
   if (!S) return;
   const d = derive();
-  for (const f of [renderNav, renderStatus, renderHeader, renderStats, renderNeeds, renderTickets, renderCi, renderPrs, renderSessions, renderSchedules, renderVms, renderRepos, renderForms]) {
+  for (const f of [renderNav, renderStatus, renderHeader, renderStats, renderNeeds, renderTickets, renderCi, renderPrs, renderSessions, renderSchedules, renderVms, renderRepos, renderSettings, renderForms]) {
     try { f(d); } catch (e) { console.error(f.name, e); }
   }
   document.title = d.needs.length ? `(${d.needs.length}) Dev Cockpit` : 'Dev Cockpit';

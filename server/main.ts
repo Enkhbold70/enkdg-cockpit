@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { claudeExe, loadConfig, ROOT, run, tailLines } from './core.ts';
 import * as R from './readers.ts';
 import { SessionHost } from './sessions.ts';
+import { readSettings } from './settings.ts';
 import { drainReviews, folders, readPending, reviewLock, runCommand } from './commands.ts';
 
 const cfg = loadConfig();
@@ -78,9 +79,10 @@ function refreshFiles() {
   state.modelChoices = cfg.modelChoices;
   state.defaultModel = (cfg.models.free ?? cfg.models.default).model;
 }
-type AsyncKey = 'repos' | 'schedules' | 'prs' | 'requests';
+type AsyncKey = 'repos' | 'schedules' | 'prs' | 'requests' | 'settings';
 const ASYNC: Record<AsyncKey, () => Promise<unknown>> = {
   repos: () => R.readRepos(cfg), schedules: () => R.readSchedules(cfg), prs: () => R.readPrs(cfg), requests: () => R.readReviewRequests(cfg),
+  settings: async () => readSettings(cfg),
 };
 async function refreshAsync(key: AsyncKey) {
   if (busy.has(key)) return;
@@ -187,6 +189,7 @@ server.listen(PORT, '127.0.0.1', () => {
   void refreshAsync('schedules'); setInterval(() => void refreshAsync('schedules'), s.schedules * 1000);
   void refreshAsync('prs'); setInterval(() => void refreshAsync('prs'), s.prs * 1000);
   void refreshAsync('requests'); setInterval(() => void refreshAsync('requests'), (s.reviews ?? 300) * 1000);
+  void refreshAsync('settings'); setInterval(() => void refreshAsync('settings'), s.repos * 1000);
   setInterval(() => { for (const c of clients) c.write(': ping\n\n'); }, 25_000);
   setInterval(() => {
     try { if (drainReviews({ cfg, host, dataDir: DATA, requests: () => state.requests?.items ?? [] })) publish(); }
