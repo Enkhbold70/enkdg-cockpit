@@ -66,9 +66,9 @@ export function tailLines(file: string, n: number, bytes = 8192): string[] {
 export interface RunResult { code: number; out: string; err: string }
 
 /** Run without a shell; arguments are passed as a list, never concatenated. */
-export function run(exe: string, args: string[], o: { cwd?: string; timeoutMs?: number } = {}): Promise<RunResult> {
+export function run(exe: string, args: string[], o: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): Promise<RunResult> {
   return new Promise(resolve => {
-    const p = spawn(exe, args, { cwd: o.cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn(exe, args, { cwd: o.cwd, env: o.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '', done = false;
     p.stdout.setEncoding('utf8').on('data', d => { out += d; });
     p.stderr.setEncoding('utf8').on('data', d => { err += d; });

@@ -180,7 +180,11 @@ function ticketCard(t, queue) {
       t.vm ? pill(`VM ${t.vm}`, 'amber') : null, q ? pill(`CI ${q.status}`, qcls) : null),
     t.error ? el('div', { class: 'err' }, t.error) : null,
     t.audit?.last?.length ? el('div', { class: 'last', title: t.audit.last.join('\n') }, t.audit.last.at(-1)) : null,
-    el('div', { class: 'foot' }, el('span', {}, `Updated ${ago(t.audit?.updated || t.updated)}`), t.idleHours != null ? el('span', {}, `idle ${t.idleHours} h`) : null));
+    el('div', { class: 'foot' }, el('span', {}, `Updated ${ago(t.audit?.updated || t.updated)}`), t.idleHours != null ? el('span', {}, `idle ${t.idleHours} h`) : null,
+      t.status === 'active' ? el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'ticket.launch', 'data-ticket': t.ticket, 'data-resume': '1',
+        'data-confirm': `Open a terminal tab running:\n\n/ticket-work ${t.ticket} --resume\n\n` +
+          (t.idleHours != null && t.idleHours < 1 ? 'This ticket moved in the last hour: make sure its own session is not still running.\n' : '') +
+          'It runs exactly as Start-Ticket.ps1 -Launch does.' }, 'Resume') : null));
 }
 function renderTickets(d) {
   const sec = S.tickets || { items: [] };
@@ -284,7 +288,10 @@ function renderToReview() {
     const [vLabel, vCls] = mine ? (VERDICT[mine.verdict] || [mine.verdict, '']) : [];
     const approvals = r.approvedBy.length ? `approved by ${r.approvedBy.join(', ')}` : 'no approvals yet';
     let side;
+    const qpos = (S.reviewPending || []).indexOf(r.pr) + 1;
     if (r.enough) side = pill(`${r.devApprovals} approvals · enough`, 'green', 'Two developer approvals: no more review needed');
+    else if (qpos) side = [pill(`Queued #${qpos}`, 'blue', 'Starts when the running review finishes'),
+      el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'review.unqueue', 'data-pr': r.pr }, 'Remove')];
     else if (busy) side = [el('a', { href: '#sessions' }, pill(`Reviewing · ${ago(busy.createdAt).replace(' ago', '')}`, 'blue', `Last activity ${ago(busy.updatedAt)}`)),
       el('button', { type: 'button', class: 'ghost sm danger', 'data-cmd': 'review.cancel', 'data-id': busy.id,
         'data-confirm': `Cancel the review of ${r.pr}? Nothing is posted if it has not reached the posting step.` }, 'Cancel')];
@@ -318,7 +325,8 @@ function renderToReview() {
   fill('prs-list', errLine(sec),
     el('div', { class: 'muted small legend' }, ['todo', 'reviewing', 'changes', 'comment', 'approved', 'failed'].map(k =>
       el('span', {}, el('span', { class: `dot ${PR_STATE[k][0].replace(' pulse', '')}` }), PR_STATE[k][1]))),
-    el('div', { class: 'muted small' }, `Rule: ${need} developer approvals are enough; those PRs need no more review.`),
+    el('div', { class: 'muted small' }, `Rule: ${need} developer approvals are enough; those PRs need no more review.`,
+      S.reviewLock?.held ? ` Review lock: ${S.reviewLock.target || 'a scheduled run'} since ${fmt(S.reviewLock.since)}; new requests wait in the queue.` : ''),
     el('div', { class: 'sub-head' }, 'Needs a review', pill(String(open.length), open.length ? 'amber' : '')),
     open.length ? open.map(row) : empty('Nothing to review.'),
     el('div', { class: 'sub-head' }, 'Reviewed by me (current head)', pill(String(reviewed.length))),
@@ -421,7 +429,9 @@ const openLogs = new Set();
 function renderSessions(d) {
   const list = S.sessions || [];
   $('sessions-count').textContent = `${d.liveSessions.length} running`;
-  if (!list.length) return fill('sessions-list', empty('No sessions yet. Start one from a PR (Review now) or a ticket.'));
+  if (!list.length) return fill('sessions-list', empty('No sessions yet. Start one here, or with Review now on a PR.'));
+  const focused = document.activeElement?.dataset?.draft;
+  const caret = focused ? document.activeElement.selectionEnd : 0;
   fill('sessions-list', list.slice(0, 30).map(s => {
     const [label, cls] = STATUS[s.status] || [s.status, ''];
     const p = s.pending;
@@ -441,8 +451,13 @@ function renderSessions(d) {
           'data-confirm': s.kind === 'review' ? `Cancel ${s.title}?` : `Stop ${s.title}?` }, s.kind === 'review' ? 'Cancel' : 'Stop')
           : el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'session.remove', 'data-id': s.id }, 'Remove'),
         el('button', { type: 'button', class: 'ghost sm', 'data-log': s.id }, openLogs.has(s.id) ? 'Hide log' : 'Show log')),
-      openLogs.has(s.id) ? el('div', { class: 'log', id: `log-${s.id}` }, el('div', { class: 'muted small' }, 'Loading…')) : null);
+      openLogs.has(s.id) ? el('div', { class: 'log', id: `log-${s.id}` }, el('div', { class: 'muted small' }, 'Loading…')) : null,
+      composer(s));
   }));
+  for (const t of document.querySelectorAll('#sessions-list textarea[data-draft]')) {
+    t.value = drafts.get(t.dataset.draft) || '';
+    if (t.dataset.draft === focused) { t.focus(); t.setSelectionRange(caret, caret); }
+  }
   for (const id of openLogs) loadLog(id);
 }
 
@@ -484,17 +499,105 @@ document.addEventListener('click', async e => {
   if (!b) return;
   const ds = b.dataset;
   if (ds.confirm && !window.confirm(ds.confirm)) return;
-  const params = ds.cmd === 'review.run' ? { pr: ds.pr }
+  const params = ds.cmd === 'review.run' || ds.cmd === 'review.unqueue' ? { pr: ds.pr }
     : ds.cmd === 'session.permission' ? { id: ds.id, requestId: ds.req, allow: ds.allow === '1' }
+    : ds.cmd === 'ticket.launch' ? { ticket: ds.ticket, resume: ds.resume === '1' }
+    : ds.cmd === 'session.send' ? { id: ds.id, text: drafts.get(ds.id) || '' }
+    : ds.cmd.startsWith('stop.') ? {}
     : { id: ds.id };
+  if (ds.cmd === 'session.send' && !params.text.trim()) return toast('Write a message first.', true);
   b.disabled = true;
   try {
     const r = await command(ds.cmd, params, !!ds.confirm);
-    toast(ds.cmd === 'review.run' ? `Review of ${ds.pr} started.`
-      : ds.cmd === 'review.cancel' ? `Review cancelled. Review lock ${r?.lock || 'none'}.` : 'Done.');
+    toast(ds.cmd === 'review.run' ? (r.queued ? `Another review is running: ${ds.pr} is queued (#${r.position}).` : `Review of ${ds.pr} started.`)
+      : ds.cmd === 'review.unqueue' ? `${ds.pr} removed from the queue.`
+      : ds.cmd === 'review.cancel' ? `Review cancelled. Review lock ${r?.lock || 'none'}.`
+      : ds.cmd === 'ticket.launch' ? `Terminal tab opened: ${r.prompt}`
+      : ds.cmd === 'session.send' ? 'Sent.' : 'Done.');
+    if (ds.cmd === 'session.send') drafts.delete(ds.id);
     if (r?.session) openLogs.add(r.session);
   } catch (err) { toast(err.message, true); b.disabled = false; }
 });
+
+// ---------------------------------------------------------------- forms (static HTML; only option lists are filled)
+const KNOWN_LINES = ['Release/2.5.4', 'Release/2.5.5', 'Release/2.5.6', 'Release/2.5.7', 'RPI-43', 'main'];
+function setOptions(select, options, keep = true) {
+  const cur = select.value;
+  select.replaceChildren(...options.map(([v, label]) => el('option', { value: v }, label)));
+  if (keep && options.some(([v]) => v === cur)) select.value = cur;
+}
+function renderForms() {
+  const lines = [...new Set([...KNOWN_LINES, ...(S.tickets?.items || []).map(t => t.line).filter(Boolean)])];
+  $('lines').replaceChildren(...lines.map(l => el('option', { value: l })));
+  setOptions($('ticket-vm'), [['', 'No VM'], ...(S.vms?.items || []).map(v => {
+    const who = v.lease?.ticket || (v.assigned || [])[0];
+    return [v.name, `${v.name}${v.busy ? ' (operation running)' : who ? ` (${who})` : ' (free)'}`];
+  })]);
+  setOptions($('session-cwd'), (S.folders || []).map(f => [f, f]));
+  if (!$('session-model').options.length || $('session-model').options.length !== (S.modelChoices || []).length) {
+    setOptions($('session-model'), (S.modelChoices || []).map(m => [m, m.replace(/^claude-/, '')]), false);
+    $('session-model').value = S.defaultModel || '';
+  }
+  const stop = !!S.stop?.set;
+  const b = $('stop-toggle');
+  b.replaceChildren(icon('stop'), stop ? 'Clear STOP' : 'Set STOP');
+  b.dataset.cmd = stop ? 'stop.clear' : 'stop.set';
+  b.dataset.confirm = stop ? 'Clear bugfix-agent.STOP? Agent work and scheduled jobs may start again.'
+    : 'Set bugfix-agent.STOP? Every ticket agent, the CI relay and the review queue stop at their next check.';
+  b.classList.toggle('danger', !stop);
+}
+
+function ticketForm() {
+  const f = $('ticket-form'), fd = new FormData(f);
+  return {
+    ticket: String(fd.get('ticket') || '').trim(), line: String(fd.get('line') || '').trim(), vm: String(fd.get('vm') || ''),
+    repos: fd.getAll('repos').map(String), dry: fd.get('dry') === 'on', waitCi: fd.get('waitCi') === 'on',
+  };
+}
+function previewTicket() {
+  const p = ticketForm(), key = /^\d+$/.test(p.ticket) ? `RPI-${p.ticket}` : p.ticket.toUpperCase() || 'RPI-…';
+  $('ticket-preview').textContent = ['/ticket-work', key, p.line, p.repos.join(','), p.vm, p.dry && '--dry', p.waitCi && '--wait-ci'].filter(Boolean).join(' ');
+}
+$('ticket-new').addEventListener('click', () => { $('ticket-form').hidden = false; previewTicket(); $('ticket-form').elements.namedItem('ticket').focus(); });
+$('ticket-cancel').addEventListener('click', () => { $('ticket-form').hidden = true; });
+$('ticket-form').addEventListener('input', previewTicket);
+$('ticket-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  previewTicket();
+  if (!window.confirm(`Open a terminal tab running:\n\n${$('ticket-preview').textContent}\n\nIt runs exactly as Start-Ticket.ps1 -Launch does.`)) return;
+  try {
+    const r = await command('ticket.launch', ticketForm(), true);
+    toast(`Terminal tab opened: ${r.prompt}`);
+    $('ticket-form').reset(); $('ticket-form').hidden = true;
+  } catch (err) { toast(err.message, true); }
+});
+
+$('session-new').addEventListener('click', () => { $('session-form').hidden = false; $('session-form').elements.namedItem('title').focus(); });
+$('session-cancel').addEventListener('click', () => { $('session-form').hidden = true; });
+$('session-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const fd = new FormData(e.currentTarget);
+  try {
+    const r = await command('session.free', Object.fromEntries(fd.entries()), false);
+    openLogs.add(r.session);
+    e.currentTarget.reset(); e.currentTarget.hidden = true;
+    toast('Session started.');
+  } catch (err) { toast(err.message, true); }
+});
+
+// Message drafts survive re-renders; the focused composer gets its focus back.
+const drafts = new Map();
+document.addEventListener('input', e => { const id = e.target.dataset?.draft; if (id) drafts.set(id, e.target.value); });
+document.addEventListener('keydown', e => {
+  const id = e.target.dataset?.draft;
+  if (id && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.target.parentElement.querySelector('[data-cmd="session.send"]')?.click(); }
+});
+function composer(s) {
+  if (s.oneShot || s.status === 'permission') return null;
+  return el('div', { class: 'composer' },
+    el('textarea', { rows: '2', 'data-draft': s.id, placeholder: s.live ? 'Message (Ctrl+Enter to send)' : 'Message to resume the session (Ctrl+Enter)' }),
+    el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'session.send', 'data-id': s.id }, 'Send'));
+}
 
 // Desktop notification when a session needs you (only after the page has been allowed to notify).
 const notified = new Set();
@@ -553,7 +656,7 @@ function renderRepos() {
 function render() {
   if (!S) return;
   const d = derive();
-  for (const f of [renderNav, renderStatus, renderHeader, renderStats, renderNeeds, renderTickets, renderCi, renderPrs, renderSessions, renderSchedules, renderVms, renderRepos]) {
+  for (const f of [renderNav, renderStatus, renderHeader, renderStats, renderNeeds, renderTickets, renderCi, renderPrs, renderSessions, renderSchedules, renderVms, renderRepos, renderForms]) {
     try { f(d); } catch (e) { console.error(f.name, e); }
   }
   document.title = d.needs.length ? `(${d.needs.length}) Dev Cockpit` : 'Dev Cockpit';

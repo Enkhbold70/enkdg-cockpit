@@ -236,3 +236,20 @@ button.danger { color: var(--red); }
 .bar-live span { display: block; width: 30%; height: 100%; background: var(--blue); border-radius: 3px; animation: slide 1.4s ease-in-out infinite; }
 @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
 @media (prefers-reduced-motion: reduce) { .bar-live span { animation: none; width: 100%; } }
+
+/* forms */
+.panel-head #ticket-new, .panel-head #session-new { margin-left: auto; }
+.form { display: grid; gap: 12px; border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-bottom: 14px; background: var(--panel2); }
+.form .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.form label { display: grid; gap: 4px; font-size: 12.5px; color: var(--muted); }
+.form input:not([type=checkbox]), .form select, .form textarea, .composer textarea {
+  font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; }
+.form input:focus, .form select:focus, .form textarea:focus, .composer textarea:focus { outline: 2px solid var(--brand-soft); border-color: var(--brand); }
+.checks { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.checks legend { font-size: 12.5px; color: var(--muted); margin-bottom: 4px; }
+.checks label { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: 13px; }
+.preview { display: grid; gap: 4px; }
+.preview code { font: 12.5px ui-monospace, Consolas, monospace; background: var(--panel); border: 1px dashed var(--line); border-radius: 8px; padding: 7px 9px; }
+.composer { display: flex; gap: 8px; align-items: flex-end; }
+.composer textarea { flex: 1; resize: vertical; min-height: 38px; }
+#stop-toggle { width: 100%; justify-content: flex-start; }

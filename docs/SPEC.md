@@ -215,8 +215,17 @@ Note: IT managed settings force Haiku for sub-agents inside sessions; the top-le
 Implemented (server/commands.ts, every call appended to `data\actions.jsonl`):
 - `review.run {pr}`: one-shot `/review-queue <repo#n>` session run exactly as Run-ReviewQueue.ps1 runs it. Refused when STOP is set or
   the PR already has `reviewApprovalsEnough` (2) developer approvals. The skill keeps its own posting rules.
-- `ticket.run`, `ticket.resume`, `session.free`, `session.send`, `session.permission`, `session.stop`,
-  `session.remove`, `stop.set`, `stop.clear`. Permission prompts are answered only by a click in the UI.
+  While the skill's `run.lock` is held (or a cockpit review runs) the PR waits in `data\review-pending.json`;
+  a 20 s timer starts the next one when the lock is free. `review.cancel` stops a review and removes only the
+  lock that review took; `review.unqueue` drops a waiting PR.
+- `ticket.launch {ticket, line?, repos[], vm?, dry, waitCi, resume}`: runs `Start-Ticket.ps1 <KEY> -Launch -Prompt
+  "/ticket-work ..."`, the same terminal-tab path as today. The cockpit never hosts a /ticket-work run itself.
+- `session.free`, `session.send`, `session.permission`, `session.stop`, `session.remove`: in-cockpit Claude
+  sessions (stream-json, `--resume` after a stop). Permission prompts are answered only by a click in the UI.
+- `stop.set`, `stop.clear`: write or delete `bugfix-agent.STOP`.
+
+Rule (user, 2026-12-29): a cockpit action that has an existing flow runs that flow exactly (same script, model,
+permission mode). The cockpit adds a button and a view, never a second variant.
 
 Pull requests view: tabs To review (open requests with developer approvals; Review now), Mine, Auto-review history
 (`/review-queue` state.json and review-queue.md). Machine-specific values (`devTeam`) live in the untracked

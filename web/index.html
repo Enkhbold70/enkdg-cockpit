@@ -17,6 +17,7 @@
       <nav id="nav" class="nav"></nav>
       <div class="side-foot">
         <div id="status" class="status"></div>
+        <button id="stop-toggle" class="ghost sm" type="button"></button>
         <button id="theme" class="ghost" type="button" title="Switch theme"></button>
       </div>
     </aside>
@@ -40,7 +41,31 @@
 
       <section id="tickets" class="block">
         <div class="panel">
-          <div class="panel-head"><h2>Tickets</h2><span id="tickets-count" class="pill"></span></div>
+          <div class="panel-head"><h2>Tickets</h2><span id="tickets-count" class="pill"></span>
+            <button id="ticket-new" class="primary sm" type="button">Run a ticket</button></div>
+          <form id="ticket-form" class="form" hidden autocomplete="off">
+            <div class="grid">
+              <label>Ticket <input name="ticket" placeholder="RPI-1234" required pattern="(?:[Rr][Pp][Ii]-)?\d{1,6}"></label>
+              <label>Line <input name="line" list="lines" placeholder="Release/2.5.6, RPI-43, main"></label>
+              <label>VM <select name="vm" id="ticket-vm"><option value="">No VM</option></select></label>
+            </div>
+            <fieldset class="checks"><legend>Repositories</legend>
+              <label><input type="checkbox" name="repos" value="server"> server</label>
+              <label><input type="checkbox" name="repos" value="client"> client</label>
+              <label><input type="checkbox" name="repos" value="client-ng"> client-ng</label>
+              <label><input type="checkbox" name="repos" value="build"> build</label>
+              <label><input type="checkbox" name="repos" value="translations"> translations</label>
+            </fieldset>
+            <fieldset class="checks"><legend>Options</legend>
+              <label><input type="checkbox" name="dry"> Dry run (local validation only)</label>
+              <label><input type="checkbox" name="waitCi"> Wait for CI in the tab (--wait-ci)</label>
+            </fieldset>
+            <div class="preview"><span class="muted small">Runs in a new terminal tab, as Start-Ticket.ps1 -Launch does:</span>
+              <code id="ticket-preview"></code></div>
+            <div class="actions"><button class="primary" type="submit">Open terminal tab</button>
+              <button class="ghost" type="button" id="ticket-cancel">Cancel</button></div>
+          </form>
+          <datalist id="lines"></datalist>
           <div id="tickets-active" class="cards"></div>
           <details id="tickets-idle-wrap" class="fold">
             <summary id="tickets-idle-sum"></summary>
@@ -66,7 +91,18 @@
 
       <section id="sessions" class="block">
         <div class="panel">
-          <div class="panel-head"><h2>Sessions</h2><span id="sessions-count" class="pill"></span></div>
+          <div class="panel-head"><h2>Sessions</h2><span id="sessions-count" class="pill"></span>
+            <button id="session-new" class="primary sm" type="button">New session</button></div>
+          <form id="session-form" class="form" hidden autocomplete="off">
+            <div class="grid">
+              <label>Folder <select name="cwd" id="session-cwd"></select></label>
+              <label>Title <input name="title" required maxlength="80" pattern="[\w .#:\-]{1,80}" placeholder="e.g. RPI-1234 question"></label>
+              <label>Model <select name="model" id="session-model"></select></label>
+            </div>
+            <label>First message <textarea name="prompt" rows="4" required placeholder="What should Claude do?"></textarea></label>
+            <div class="actions"><button class="primary" type="submit">Start</button>
+              <button class="ghost" type="button" id="session-cancel">Cancel</button></div>
+          </form>
           <div id="sessions-list" class="stack"></div>
         </div>
       </section>

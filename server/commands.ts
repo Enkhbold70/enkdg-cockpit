@@ -5,12 +5,15 @@ import type { Config } from './core.ts';
 import { readStop, type ReviewRequest } from './readers.ts';
 import type { SessionHost, SessionKind } from './sessions.ts';
 
-export interface Ctx { cfg: Config; host: SessionHost; dataDir: string; requests?: () => ReviewRequest[] }
+export interface Ctx {
+  cfg: Config; host: SessionHost; dataDir: string; requests?: () => ReviewRequest[];
+  /** Runs a PowerShell script with the clean base environment; replaced in tests. */
+  script?: (file: string, args: string[]) => Promise<{ code: number; out: string; err: string }>;
+}
 type Params = Record<string, unknown>;
 interface Command { confirm: boolean; run: (ctx: Ctx, p: Params) => unknown }
 
-const TICKET = /^RPI-\d{1,6}$/;
-const LINE = /^(Release\/\d+\.\d+\.\d+|\d+\.\d+\.\d+|RPI-\d+|main)$/;
+const LINE = /^(Release\/\d+\.\d+\.\d+|\d+\.\d+\.\d+|RPI-\d+|main|Feature\/[\w.-]{1,60})$/;
 const REPOS = ['server', 'client', 'client-ng', 'build', 'translations'];
 const VM = /^[A-Za-z0-9-]{2,32}$/;
 
@@ -29,43 +32,41 @@ function notStopped(ctx: Ctx) {
 }
 const model = (ctx: Ctx, kind: string) => ctx.cfg.models[kind] ?? ctx.cfg.models.default;
 
-function startTicket(ctx: Ctx, kind: SessionKind, ticket: string, args: string[]) {
-  notStopped(ctx);
-  const m = model(ctx, kind);
-  return ctx.host.start({
-    kind, ticket, title: `${ticket}${kind === 'ticket' ? '' : kind === 'ticket-dry' ? ' dry' : ' resume'}`,
-    cwd: ctx.cfg.devRoot, model: m.model, effort: m.effort,
-    prompt: ['/ticket-work', ticket, ...args].join(' '),
-    env: { PRISM_TICKET: ticket },
-  }).id;
+/** The /ticket-work prompt exactly as a terminal would type it. */
+export function ticketPrompt(p: Params): { ticket: string; prompt: string } {
+  const ticket = ticketKey(p);
+  if (p.resume === true) return { ticket, prompt: `/ticket-work ${ticket} --resume` };
+  const line = optStr(p, 'line', LINE);
+  const repos = Array.isArray(p.repos) ? p.repos.map(String) : [];
+  if (repos.some(r => !REPOS.includes(r))) throw new Error('Unknown repository.');
+  const vm = optStr(p, 'vm', VM);
+  if ((vm || repos.length) && !line) throw new Error('Choose a line when you choose repositories or a VM.');
+  if (p.dry === true && p.waitCi === true) throw new Error('A dry run has no CI to wait for.');
+  const args = [line, repos.length ? repos.join(',') : undefined, vm, p.dry === true ? '--dry' : undefined, p.waitCi === true ? '--wait-ci' : undefined];
+  return { ticket, prompt: ['/ticket-work', ticket, ...args.filter((x): x is string => !!x)].join(' ') };
 }
 
 export const COMMANDS: Record<string, Command> = {
-  'ticket.run': {
+  // Same path as a terminal run: Start-Ticket.ps1 -Launch opens a tab with a clean environment running
+  // `claude -n KEY '/ticket-work ...'`. The cockpit only watches the manifest and audit afterwards.
+  'ticket.launch': {
     confirm: true,
-    run(ctx, p) {
-      const ticket = ticketKey(p), dry = p.dry === true;
-      const line = optStr(p, 'line', LINE);
-      const repos = Array.isArray(p.repos) ? p.repos.map(String) : [];
-      if (repos.some(r => !REPOS.includes(r))) throw new Error('Unknown repository.');
-      const vm = optStr(p, 'vm', VM);
-      if (vm && !line) throw new Error('Choose a line when you choose a VM.');
-      if (repos.length && !line) throw new Error('Choose a line when you choose repositories.');
-      const args = [line, repos.length ? repos.join(',') : undefined, vm, dry ? '--dry' : undefined].filter((x): x is string => !!x);
-      return { session: startTicket(ctx, dry ? 'ticket-dry' : 'ticket', ticket, args) };
+    async run(ctx, p) {
+      notStopped(ctx);
+      const { ticket, prompt } = ticketPrompt(p);
+      const file = path.join(ctx.cfg.toolsDir, 'Start-Ticket.ps1');
+      const r = await ctx.script!(file, [ticket, '-Launch', '-Prompt', prompt]);
+      const out = `${r.out}\n${r.err}`.trim().split(/\r?\n/).slice(-6).join('\n');
+      if (r.code) throw new Error(`Start-Ticket failed: ${out}`);
+      return { ticket, prompt, output: out };
     },
-  },
-  'ticket.resume': {
-    confirm: true,
-    run(ctx, p) { const ticket = ticketKey(p); return { session: startTicket(ctx, 'ticket-resume', ticket, ['--resume']) }; },
   },
   'session.free': {
     confirm: false,
     run(ctx, p) {
       notStopped(ctx);
       const cwd = str(p, 'cwd', undefined, 400);
-      const allowed = [ctx.cfg.devRoot, ...Object.values(ctx.cfg.repos), ...worktrees(ctx)];
-      if (!allowed.some(a => path.resolve(a).toLowerCase() === path.resolve(cwd).toLowerCase())) throw new Error('Pick a folder from the list.');
+      if (!folders(ctx.cfg).some(a => path.resolve(a).toLowerCase() === path.resolve(cwd).toLowerCase())) throw new Error('Pick a folder from the list.');
       const m = model(ctx, 'free');
       const chosen = typeof p.model === 'string' && ctx.cfg.modelChoices.includes(p.model) ? p.model : m.model;
       const s = ctx.host.start({ kind: 'free', title: str(p, 'title', /^[\w .#:-]{1,80}$/), cwd, model: chosen, effort: m.effort, prompt: str(p, 'prompt') });
@@ -81,13 +82,18 @@ export const COMMANDS: Record<string, Command> = {
       const pr = str(p, 'pr', /^[\w.-]{1,100}#\d{1,6}$/);
       const req = ctx.requests?.().find(r => r.pr === pr);
       if (req?.enough) throw new Error(`${pr} already has ${req.devApprovals} developer approvals; no review needed.`);
-      const m = model(ctx, 'review');
-      const s = ctx.host.start({
-        kind: 'review', title: `review ${pr}`, subject: `review:${pr}`, cwd: ctx.cfg.devRoot, model: m.model, effort: m.effort,
-        prompt: `/review-queue ${pr}`, oneShot: true, permissionMode: m.permissionMode,
-      });
-      return { session: s.id };
+      // The skill runs one review at a time; a run started while the lock is held only reads the lock and stops.
+      if (reviewBusy(ctx)) {
+        const q = readPending(ctx.dataDir);
+        if (!q.includes(pr)) writePending(ctx.dataDir, [...q, pr]);
+        return { queued: true, position: readPending(ctx.dataDir).indexOf(pr) + 1 };
+      }
+      return { session: startReview(ctx, pr) };
     },
+  },
+  'review.unqueue': {
+    confirm: false,
+    run(ctx, p) { const pr = str(p, 'pr', /^[\w.-]{1,100}#\d{1,6}$/); writePending(ctx.dataDir, readPending(ctx.dataDir).filter(x => x !== pr)); },
   },
   // Stops a review and removes the review-queue run.lock it took, so the scheduled job is not blocked for 3 hours.
   'review.cancel': {
@@ -123,13 +129,54 @@ export const COMMANDS: Record<string, Command> = {
   },
 };
 
-/** Ticket worktrees under C:\dev\.worktrees, offered as folders for free sessions. */
-export function worktrees(ctx: Ctx): string[] {
-  const root = path.join(ctx.cfg.devRoot, '.worktrees');
-  return fs.existsSync(root) ? fs.readdirSync(root).map(d => path.join(root, d)).filter(d => fs.statSync(d).isDirectory()) : [];
+// ---------------------------------------------------------------- review queue (one /review-queue run at a time)
+const LOCK_FRESH_MS = 3 * 3_600_000; // the skill treats a younger lock as a live run
+
+export function reviewLock(cfg: Config): { held: boolean; target?: string; since?: string } {
+  const lock = path.join(cfg.ticketLogs, 'scratchpad', 'review-queue', 'run.lock');
+  if (!fs.existsSync(lock)) return { held: false };
+  const st = fs.statSync(lock);
+  if (Date.now() - st.mtimeMs > LOCK_FRESH_MS) return { held: false };
+  const target = /target=(\S+)/.exec(fs.readFileSync(lock, 'utf8'))?.[1];
+  return { held: true, target, since: st.mtime.toISOString() };
+}
+const reviewBusy = (ctx: Ctx) => reviewLock(ctx.cfg).held || ctx.host.sessions.some(s => s.kind === 'review' && ctx.host.isLive(s));
+
+const pendingFile = (dataDir: string) => path.join(dataDir, 'review-pending.json');
+export function readPending(dataDir: string): string[] {
+  try { return JSON.parse(fs.readFileSync(pendingFile(dataDir), 'utf8')); } catch { return []; }
+}
+function writePending(dataDir: string, list: string[]) { fs.writeFileSync(pendingFile(dataDir), JSON.stringify(list)); }
+
+function startReview(ctx: Ctx, pr: string): string {
+  const m = model(ctx, 'review');
+  return ctx.host.start({
+    kind: 'review', title: `review ${pr}`, subject: `review:${pr}`, cwd: ctx.cfg.devRoot, model: m.model, effort: m.effort,
+    prompt: `/review-queue ${pr}`, oneShot: true, permissionMode: m.permissionMode,
+  }).id;
 }
 
-export function runCommand(ctx: Ctx, id: string, params: Params, confirmed: boolean) {
+/** Called on a timer: starts the next queued review once the lock is free. Returns the started PR, if any. */
+export function drainReviews(ctx: Ctx): string | null {
+  const q = readPending(ctx.dataDir);
+  if (!q.length || readStop(ctx.cfg).set || reviewBusy(ctx)) return null;
+  const [pr, ...rest] = q;
+  writePending(ctx.dataDir, rest);
+  const req = ctx.requests?.().find(r => r.pr === pr);
+  if (req?.enough) return drainReviews(ctx);
+  const id = startReview(ctx, pr);
+  fs.appendFileSync(path.join(ctx.dataDir, 'actions.jsonl'), JSON.stringify({ at: new Date().toISOString(), id: 'review.run', params: { pr }, ok: true, detail: { session: id, fromQueue: true } }) + '\n');
+  return pr;
+}
+
+/** Ticket worktrees under C:\dev\.worktrees, offered as folders for free sessions. */
+export function worktrees(cfg: Config): string[] {
+  const root = path.join(cfg.devRoot, '.worktrees');
+  return fs.existsSync(root) ? fs.readdirSync(root).map(d => path.join(root, d)).filter(d => fs.statSync(d).isDirectory()) : [];
+}
+export const folders = (cfg: Config) => [cfg.devRoot, ...Object.values(cfg.repos), ...worktrees(cfg)];
+
+export async function runCommand(ctx: Ctx, id: string, params: Params, confirmed: boolean) {
   const c = COMMANDS[id];
   if (!c) throw new Error('Unknown command.');
   if (c.confirm && !confirmed) throw new Error('This command needs confirmation.');
@@ -137,7 +184,7 @@ export function runCommand(ctx: Ctx, id: string, params: Params, confirmed: bool
   const record = (ok: boolean, detail: unknown) =>
     fs.appendFileSync(path.join(ctx.dataDir, 'actions.jsonl'), JSON.stringify({ at, id, params: redact(params), ok, detail }) + '\n');
   try {
-    const r = c.run(ctx, params);
+    const r = await c.run(ctx, params);
     record(true, r ?? null);
     return r ?? { ok: true };
   } catch (e: any) {

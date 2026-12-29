@@ -4,10 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { claudeExe, loadConfig, ROOT } from './core.ts';
+import { claudeExe, loadConfig, ROOT, run } from './core.ts';
 import * as R from './readers.ts';
 import { SessionHost } from './sessions.ts';
-import { runCommand } from './commands.ts';
+import { drainReviews, folders, readPending, reviewLock, runCommand } from './commands.ts';
 
 const cfg = loadConfig();
 const DATA = path.join(ROOT, 'data');
@@ -26,6 +26,10 @@ const restored = Object.fromEntries(Object.entries({
   ...registryEnv('HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'), ...registryEnv('HKCU\\Environment'),
 }).filter(([k]) => LEAK.test(k)));
 const baseEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !LEAK.test(k))), ...restored });
+
+const script = (file: string, args: string[]) =>
+  run('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file, ...args],
+    { cwd: cfg.devRoot, env: baseEnv(), timeoutMs: 300_000 });
 
 const host = new SessionHost({ dataDir: DATA, claudeExe: claudeExe(cfg), baseEnv, maxLive: cfg.maxLive });
 host.on('change', () => publish());
@@ -51,6 +55,11 @@ function refreshFiles() {
   state.tickets = R.readTickets(cfg);
   state.vms = R.readVms(cfg);
   state.reviews = R.readReviewQueue(cfg);
+  state.folders = folders(cfg);
+  state.reviewLock = reviewLock(cfg);
+  state.reviewPending = readPending(DATA);
+  state.modelChoices = cfg.modelChoices;
+  state.defaultModel = (cfg.models.free ?? cfg.models.default).model;
 }
 type AsyncKey = 'repos' | 'schedules' | 'prs' | 'requests';
 const ASYNC: Record<AsyncKey, () => Promise<unknown>> = {
@@ -120,7 +129,8 @@ const server = http.createServer(async (req, res) => {
       let b: any;
       try { b = JSON.parse(body); } catch { return json(res, 400, { error: 'bad JSON' }); }
       try {
-        const r = runCommand({ cfg, host, dataDir: DATA, requests: () => state.requests?.items ?? [] }, String(b.id ?? ''), b.params ?? {}, b.confirmed === true);
+        const r = await runCommand({ cfg, host, dataDir: DATA, requests: () => state.requests?.items ?? [], script },
+          String(b.id ?? ''), b.params ?? {}, b.confirmed === true);
         publish();
         return json(res, 200, r);
       } catch (e: any) {
@@ -161,4 +171,8 @@ server.listen(PORT, '127.0.0.1', () => {
   void refreshAsync('prs'); setInterval(() => void refreshAsync('prs'), s.prs * 1000);
   void refreshAsync('requests'); setInterval(() => void refreshAsync('requests'), (s.reviews ?? 300) * 1000);
   setInterval(() => { for (const c of clients) c.write(': ping\n\n'); }, 25_000);
+  setInterval(() => {
+    try { if (drainReviews({ cfg, host, dataDir: DATA, requests: () => state.requests?.items ?? [] })) publish(); }
+    catch (e: any) { console.error('review queue:', e.message); }
+  }, 20_000);
 });
