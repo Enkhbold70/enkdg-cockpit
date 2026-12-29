@@ -233,12 +233,29 @@ function renderPrs(d) {
   else renderToReview();
 }
 
+// One status per requested PR; it drives the dot colour.
+const PR_STATE = {
+  reviewing: ['blue pulse', 'Reviewing now'], failed: ['red pulse', 'Last review run failed'],
+  changes: ['red', 'I requested changes'], comment: ['blue', 'I commented'], approved: ['green', 'Approved'],
+  enough: ['green', 'Enough approvals'], stale: ['amber', 'New commits since my review'], todo: ['amber', 'Needs my review'],
+};
+function prState(r) {
+  if (reviewing(r.pr)) return 'reviewing';
+  const last = (S.sessions || []).find(s => s.subject === `review:${r.pr}`);
+  if (last?.status === 'failed') return 'failed';
+  const mine = myReview(r.pr);
+  if (mine && reviewedAtHead(r)) return mine.verdict === 'REQUEST_CHANGES' ? 'changes' : mine.verdict === 'APPROVE' ? 'approved' : 'comment';
+  if (r.enough) return 'enough';
+  return mine ? 'stale' : 'todo';
+}
+
 function renderToReview() {
   const sec = S.requests;
   if (!sec) return fill('prs-list', skeleton(3));
   const need = S.reviewApprovalsEnough || 2;
   const row = r => {
     const mine = myReview(r.pr), atHead = reviewedAtHead(r), busy = reviewing(r.pr);
+    const [dotCls, stateLabel] = PR_STATE[prState(r)];
     const [vLabel, vCls] = mine ? (VERDICT[mine.verdict] || [mine.verdict, '']) : [];
     const approvals = r.approvedBy.length ? `approved by ${r.approvedBy.join(', ')}` : 'no approvals yet';
     let side;
@@ -247,7 +264,7 @@ function renderToReview() {
     else side = el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'review.run', 'data-pr': r.pr,
       'data-confirm': `Review ${r.pr} now with /review-queue? It posts Request changes or Comment on GitHub by itself; an approval is only queued for your OK.` },
       mine && !atHead ? 'Review again' : 'Review now');
-    return el('div', { class: 'item' }, dot(r.enough ? 'green' : atHead ? '' : 'amber'),
+    return el('div', { class: 'item', title: stateLabel }, el('span', { class: `dot ${dotCls}`, title: stateLabel, 'aria-label': stateLabel }),
       el('div', { class: 'main-col' },
         el('div', { class: 'title', title: r.title }, el('a', { href: r.url }, r.pr), ' ', r.title.replace(/^RPI-\d+:\s*/i, '')),
         el('div', { class: 'sub' }, [r.author, `updated ${ago(r.updatedAt)}`, `${r.devApprovals}/${need} dev approvals`, approvals,
@@ -258,6 +275,8 @@ function renderToReview() {
   const open = sec.items.filter(r => !r.enough && !reviewedAtHead(r));
   const done = sec.items.filter(r => !open.includes(r));
   fill('prs-list', errLine(sec),
+    el('div', { class: 'muted small legend' }, ['todo', 'reviewing', 'changes', 'comment', 'enough', 'failed'].map(k =>
+      el('span', {}, el('span', { class: `dot ${PR_STATE[k][0].replace(' pulse', '')}` }), PR_STATE[k][1]))),
     el('div', { class: 'muted small' }, `Rule: ${need} developer approvals are enough; those PRs need no more review.`),
     el('div', { class: 'sub-head' }, 'Needs a review', pill(String(open.length), open.length ? 'amber' : '')),
     open.length ? open.map(row) : empty('Nothing to review.'),
