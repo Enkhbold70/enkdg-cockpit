@@ -10,7 +10,9 @@ export interface Ctx {
   /** Runs a PowerShell script with the clean base environment; replaced in tests. */
   script?: (file: string, args: string[]) => Promise<{ code: number; out: string; err: string }>;
   /** Ticket keys whose own Claude process is running (claude -n KEY). */
-  agents?: () => Record<string, { pid: number }>;
+  agents?: () => Record<string, { pid: number; kind?: string }>;
+  /** The /ci-relay window's process, if one runs. */
+  relay?: () => { pid: number } | undefined;
 }
 type Params = Record<string, unknown>;
 interface Command { confirm: boolean; run: (ctx: Ctx, p: Params) => unknown }
@@ -95,12 +97,16 @@ export const COMMANDS: Record<string, Command> = {
     async run(ctx, p) {
       const ticket = ticketKey(p);
       const running = ctx.agents?.()[ticket];
+      if (running?.kind === 'close') throw new Error(`${ticket} is already closing in its own window (PID ${running.pid}).`);
       if (running) throw new Error(`${ticket} is still running (PID ${running.pid}); close it only after its session ends.`);
+      const last = launched.get(`close-${ticket}`);
+      if (last && Date.now() - last < 120_000) throw new Error(`${ticket}'s close window was opened less than 2 minutes ago.`);
       const q = readJsonFile(path.join(ctx.cfg.stateDir, 'ci-queue.json'));
       const entry = [q ?? []].flat().find((e: any) => e?.ticket === ticket);
       if (entry?.status !== 'DONE') throw new Error(`${ticket} is not CI DONE (${entry?.status ?? 'not in the CI queue'}); finish it first.`);
       const prompt = `/tickets finish ${ticket}`;
-      await openClaude(ctx, `close-${ticket}`, prompt);
+      launched.set(`close-${ticket}`, Date.now());
+      try { await openClaude(ctx, `close-${ticket}`, prompt); } catch (e) { launched.delete(`close-${ticket}`); throw e; }
       return { ticket, prompt };
     },
   },
@@ -112,6 +118,8 @@ export const COMMANDS: Record<string, Command> = {
       const relay: any = readRelay(ctx.cfg);
       if (relay.error) throw new Error(`Cannot tell whether a relay is live: ${relay.error}`);
       if (relay.alive) throw new Error(`A /ci-relay session is already live (heartbeat ${relay.ageMinutes} min ago).`);
+      const proc = ctx.relay?.();
+      if (proc) throw new Error(`A /ci-relay window is already open (PID ${proc.pid}).`);
       const last = launched.get('ci-relay');
       if (last && Date.now() - last < 120_000) throw new Error('/ci-relay was opened less than 2 minutes ago; check its window.');
       launched.set('ci-relay', Date.now());

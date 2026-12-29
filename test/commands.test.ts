@@ -121,6 +121,10 @@ test('ticket.close opens /tickets finish only for a CI DONE ticket that is not r
   await runCommand(c, 'ticket.close', { ticket: 'RPI-9' }, true);
   assert.match(scripts[0].file, /Open-ClaudeWindow\.ps1$/);
   assert.deepEqual(scripts[0].args.slice(0, 4), ['-Title', 'close-RPI-9', '-Prompt', '/tickets finish RPI-9']);
+  await assert.rejects(runCommand(c, 'ticket.close', { ticket: 'RPI-9' }, true), /less than 2 minutes ago/);
+  c.agents = () => ({ 'RPI-9': { pid: 8, kind: 'close' } });
+  await assert.rejects(runCommand(c, 'ticket.close', { ticket: 'RPI-9' }, true), /already closing .*PID 8/);
+  assert.equal(scripts.length, 1);
 });
 
 test('relay.launch refuses while a relay heartbeat is fresh, and opens one otherwise', async () => {

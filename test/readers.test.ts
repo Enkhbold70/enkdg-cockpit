@@ -132,5 +132,12 @@ test('ticket stage comes from the latest timing run; agents are matched by sessi
     { pid: 2, started: '2026-01-01T01:00:00Z', cmd: "claude -n 'rpi-7' '/ticket-work RPI-7'" },
     { pid: 3, started: '2026-01-01T00:00:00Z', cmd: 'claude.exe -p --output-format stream-json' },
   ]);
-  assert.deepEqual(a, { 'RPI-7': { pid: 2, started: '2026-01-01T01:00:00Z' } });
+  assert.deepEqual(a, { 'RPI-7': { pid: 2, started: '2026-01-01T01:00:00Z', kind: 'work' } });
+  const b = R.ticketAgents([
+    { pid: 4, started: '2026-01-01T02:00:00Z', cmd: 'claude.exe -n close-RPI-8 "/tickets finish RPI-8"' },
+    { pid: 5, started: '2026-01-01T00:00:00Z', cmd: 'claude.exe -n RPI-9 x' },
+    { pid: 6, started: '2026-01-01T03:00:00Z', cmd: 'claude.exe -n close-RPI-9 y' },
+  ]);
+  assert.deepEqual(b, { 'RPI-8': { pid: 4, started: '2026-01-01T02:00:00Z', kind: 'close' }, 'RPI-9': { pid: 5, started: '2026-01-01T00:00:00Z', kind: 'work' } });
+  assert.deepEqual(R.relayProcess([{ pid: 9, started: 's', cmd: 'claude.exe --model m -n ci-relay /ci-relay' }]), { pid: 9, started: 's' });
 });

@@ -67,19 +67,30 @@ export async function readTicketAgents(cfg: Config): Promise<Section<Record<stri
   const ps = "Get-CimInstance Win32_Process -Filter \"Name='claude.exe'\" | ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; started = $_.CreationDate.ToUniversalTime().ToString('o'); cmd = $_.CommandLine } } | ConvertTo-Json -Compress";
   const r = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeoutMs: 30_000 });
   if (r.code) return { at: now(), items: {}, error: `process list: ${(r.err || r.out).trim().slice(0, 200)}` };
-  return { at: now(), items: ticketAgents(r.out.trim() ? [JSON.parse(r.out)].flat() : []) };
+  const list = r.out.trim() ? [JSON.parse(r.out)].flat() : [];
+  return { at: now(), items: ticketAgents(list), relay: relayProcess(list) } as any;
 }
 
-/** Newest process per ticket key; the key comes from the session name (-n). */
+/**
+ * Newest process per ticket key, from the session name (-n): "RPI-n" works the ticket, "close-RPI-n" is the
+ * /tickets finish window the cockpit opened. A working session wins over a closing one.
+ */
 export function ticketAgents(list: { pid: number; started: string; cmd: string }[]) {
-  const items: Record<string, { pid: number; started: string }> = {};
+  const items: Record<string, { pid: number; started: string; kind: 'work' | 'close' }> = {};
   for (const p of list) {
-    const m = /\s-n\s+'?"?([A-Z]+-\d+)\b/i.exec(p.cmd ?? '');
+    const m = /\s-n\s+'?"?(close-)?([A-Z]+-\d+)\b/i.exec(p.cmd ?? '');
     if (!m) continue;
-    const key = m[1].toUpperCase();
-    if (!items[key] || items[key].started < p.started) items[key] = { pid: p.pid, started: p.started };
+    const key = m[2].toUpperCase(), kind = m[1] ? 'close' : 'work';
+    const cur = items[key];
+    if (!cur || (cur.kind === kind ? cur.started < p.started : kind === 'work')) items[key] = { pid: p.pid, started: p.started, kind };
   }
   return items;
+}
+
+/** The /ci-relay window, if one runs on this machine (its heartbeat file says whether it is still working). */
+export function relayProcess(list: { pid: number; started: string; cmd: string }[]) {
+  return list.filter(p => /\s-n\s+'?"?ci-relay\b/i.test(p.cmd ?? '')).sort((a, b) => b.started.localeCompare(a.started))
+    .map(p => ({ pid: p.pid, started: p.started }))[0];
 }
 
 export function readTickets(cfg: Config): Section<TicketView[]> {

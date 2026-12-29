@@ -179,11 +179,18 @@ function renderNeeds(d) {
     pill(n.area), n.url ? el('a', { href: n.url }, n.url.startsWith('#') ? 'View' : 'Open') : null)));
 }
 
-// The ticket's own Claude process (claude -n KEY), if one is running on this machine.
+// The ticket's own Claude process (claude -n KEY or close-KEY), if one is running on this machine.
 const agentOf = key => S.agents?.items?.[key];
+// Windows opened from here in the last 2 minutes that the process scan may not have seen yet.
+const openedWindows = new Map();
+const justOpened = name => Date.now() - (openedWindows.get(name) || 0) < 120_000;
+const closingOf = key => agentOf(key)?.kind === 'close' ? agentOf(key) : justOpened(`close-${key}`) ? { pid: null, started: new Date(openedWindows.get(`close-${key}`)).toISOString() } : null;
+const relayRunning = () => !!S.relay?.alive || !!S.agents?.relay || justOpened('ci-relay');
 function runLine(t) {
-  const a = agentOf(t.ticket), st = t.stage;
+  const a = agentOf(t.ticket), st = t.stage, closing = closingOf(t.ticket);
   const stage = st ? `${st.name}${st.status === 'OPEN' ? '' : ` · ${st.status}`}${st.start && st.status === 'OPEN' ? ` · ${ago(st.start).replace(' ago', '')} in this stage` : ''}` : null;
+  if (closing) return el('div', { class: 'run on' }, el('span', { class: 'dot amber pulse' }),
+    el('span', {}, el('b', {}, 'Closing'), ` · /tickets finish in its own window${closing.pid ? ` · PID ${closing.pid}` : ''} · opened ${ago(closing.started)}`));
   if (a) return el('div', { class: 'run on' }, el('span', { class: 'dot green pulse' }),
     el('span', {}, el('b', {}, 'Running'), ` · ${stage || 'starting'} · PID ${a.pid} · started ${ago(a.started)}`));
   if (S.agents && !S.agents.error) return el('div', { class: 'run' }, el('span', { class: 'dot' }),
@@ -191,7 +198,7 @@ function runLine(t) {
   return null;
 }
 function ticketCard(t, queue) {
-  const q = queue.get(t.ticket), running = !!agentOf(t.ticket);
+  const q = queue.get(t.ticket), running = !!agentOf(t.ticket) || !!closingOf(t.ticket);
   const idle = t.status === 'active' && (t.idleHours ?? 0) >= 24;
   const accent = t.status !== 'active' ? 'brand2' : idle ? 'amber' : 'brand';
   const qcls = q ? (q.status === 'FAILED' ? 'red' : q.actionable ? 'amber' : ['READY', 'DONE'].includes(q.status) ? 'green' : 'blue') : '';
@@ -211,8 +218,9 @@ function ticketCard(t, queue) {
 }
 // What the ticket waits for, in words, for the CI states the queue reports.
 function nextStep(t, q, running) {
+  if (closingOf(t.ticket)) return el('div', { class: 'next' }, 'Closing: answer the takeover question in its terminal window. The card leaves this list once Stop-Ticket marks it done.');
   if (running || t.status !== 'active' || !q) return null;
-  const relayLive = !!S.relay?.alive;
+  const relayLive = relayRunning();
   const text = q.status === 'DONE' ? 'Done: CI finished and the handoff is complete. Close the ticket.'
     : q.status === 'READY' ? (relayLive ? 'Package ready: the live /ci-relay will finish the handoff (build note, Pending QA).'
       : 'Package ready, but no /ci-relay is live: start it to finish the handoff (build note, Pending QA).')
@@ -221,6 +229,7 @@ function nextStep(t, q, running) {
   return text ? el('div', { class: `next ${q.status === 'DONE' ? 'done' : q.status === 'FAILED' ? 'bad' : ''}` }, text) : null;
 }
 function cardActions(t, q, running) {
+  if (closingOf(t.ticket)) return pill('closing', 'amber', 'A /tickets finish window is open for this ticket.');
   if (running) return pill('running', 'green', 'Its own session is working; Resume would start a second owner.');
   if (t.status !== 'active') return null;
   const btn = (cls, attrs, label) => el('button', { type: 'button', class: `${cls} sm`, ...attrs }, label);
@@ -228,7 +237,7 @@ function cardActions(t, q, running) {
     'data-confirm': `Open a new terminal window running:\n\n/ticket-work ${t.ticket} --resume\n\nIt loads the ticket's notes and audit and continues from the first stage not yet proven, exactly as Start-Ticket.ps1 -Launch does.` }, 'Resume');
   if (q?.status === 'DONE') return [btn('primary', { 'data-cmd': 'ticket.close', 'data-ticket': t.ticket,
     'data-confirm': `Close ${t.ticket}?\n\nOpens a new terminal window running /tickets finish ${t.ticket}. Its finished session still owns the ticket, so that session asks for your yes to take it over, then runs Stop-Ticket: the ticket is marked done and its VM lease released. Worktrees, branches, the PR and Jira are not touched.` }, 'Close')];
-  if (q?.status === 'READY' && !S.relay?.alive) return [btn('primary', { 'data-cmd': 'relay.launch',
+  if (q?.status === 'READY' && !relayRunning()) return [btn('primary', { 'data-cmd': 'relay.launch',
     'data-confirm': 'Open a new terminal window running /ci-relay?\n\nIt finishes every ticket handed to the CI queue (build note, development result, Pending QA). Only one relay may be live; the cockpit refuses if one is.' }, 'Run /ci-relay'), resume];
   return [resume];
 }
@@ -661,6 +670,8 @@ document.addEventListener('click', async e => {
       : ds.cmd === 'relay.launch' ? 'Terminal window opened: /ci-relay'
       : ds.cmd === 'session.send' ? 'Sent.' : 'Done.');
     if (ds.cmd === 'session.send') drafts.delete(ds.id);
+    // Bridge the gap until the next process scan (15 s) sees the new window.
+    if (ds.cmd === 'ticket.close' || ds.cmd === 'relay.launch') { openedWindows.set(ds.cmd === 'relay.launch' ? 'ci-relay' : `close-${ds.ticket}`, Date.now()); render(); }
     if (r?.session) openLogs.add(r.session);
   } catch (err) { toast(err.message, true); }
 });
