@@ -46,7 +46,7 @@ export function readRelay(cfg: Config) {
 export interface TicketView {
   ticket: string; status: string; line?: string; vm?: string | null; session?: string;
   created?: string; updated?: string; repos: { name: string; branch?: string; base?: string; path?: string }[];
-  audit?: { updated: string; last: string[] }; idleHours?: number; error?: string;
+  audit?: { updated: string; last: string[] }; idleHours?: number; error?: string; lastActivity?: string;
   stage?: { name: string; status: string; start?: string; runStarted?: string; mode?: string; done: number; total: number };
 }
 
@@ -102,11 +102,12 @@ export function readTickets(cfg: Config): Section<TicketView[]> {
       v.audit = { updated: st.mtime.toISOString(), last: tailLines(audit, 3) };
     }
     v.stage = readStage(cfg, v.ticket);
-    const last = Math.max(Date.parse(v.updated ?? '') || 0, Date.parse(v.audit?.updated ?? '') || 0);
-    if (last) v.idleHours = Math.round((Date.now() - last) / 3_600_000);
+    // Compare as times: the manifest stores local time without a zone, the audit and timing logs UTC.
+    const last = Math.max(Date.parse(v.updated ?? '') || 0, Date.parse(v.audit?.updated ?? '') || 0, Date.parse(v.stage?.start ?? '') || 0);
+    if (last) { v.idleHours = Math.round((Date.now() - last) / 3_600_000); v.lastActivity = new Date(last).toISOString(); }
     items.push(v);
   }
-  items.sort((a, b) => (b.audit?.updated ?? b.updated ?? '').localeCompare(a.audit?.updated ?? a.updated ?? ''));
+  items.sort((a, b) => (b.lastActivity ?? '').localeCompare(a.lastActivity ?? ''));
   return { at: now(), items };
 }
 

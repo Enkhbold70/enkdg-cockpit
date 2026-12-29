@@ -81,7 +81,8 @@ function derive() {
   const prsMine = S.prs?.items?.mine || [];
   const vms = S.vms?.items || [];
   return {
-    active: tickets.filter(t => !isIdle(t)),
+    // A ticket whose own session is running comes first; then the most recent activity (server order).
+    active: tickets.filter(t => !isIdle(t)).sort((a, b) => Number(!!agentOf(b.ticket)) - Number(!!agentOf(a.ticket))),
     idle: tickets.filter(isIdle),
     queueOpen: queue.filter(e => !['DONE', 'RELEASED'].includes(e.status)),
     queueWaiting: queue.filter(e => e.actionable),
@@ -200,7 +201,7 @@ function ticketCard(t, queue) {
     t.error ? el('div', { class: 'err' }, t.error) : null,
     t.status === 'active' || running ? runLine(t) : null,
     t.audit?.last?.length ? el('div', { class: 'last', title: t.audit.last.join('\n') }, t.audit.last.at(-1)) : null,
-    el('div', { class: 'foot' }, el('span', {}, `Updated ${ago(t.audit?.updated || t.updated)}`), t.idleHours != null ? el('span', {}, `idle ${t.idleHours} h`) : null,
+    el('div', { class: 'foot' }, el('span', {}, `Updated ${ago(t.lastActivity || t.audit?.updated || t.updated)}`), t.idleHours != null ? el('span', {}, `idle ${t.idleHours} h`) : null,
       running ? pill('running', 'green', 'Its own session is working; Resume would start a second owner.')
       : t.status === 'active' ? el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'ticket.launch', 'data-ticket': t.ticket, 'data-resume': '1',
         'data-confirm': `Open a new terminal window running:\n\n/ticket-work ${t.ticket} --resume\n\n` +
@@ -208,11 +209,21 @@ function ticketCard(t, queue) {
           'It runs exactly as Start-Ticket.ps1 -Launch does.' }, 'Resume') : null));
 }
 // What each recent launch did: terminal window, then the ticket's own manifest and audit as it starts working.
+// A log, so it sits folded under the tickets; a fresh launch opens it once so the click gets feedback.
+let launchSeen = '';
 function renderLaunches() {
   const list = (S.launches || []).filter(l => Date.now() - new Date(l.at).getTime() < 24 * 3_600_000);
+  const wrap = $('launches-wrap');
+  wrap.hidden = !list.length;
   if (!list.length) return fill('launches');
+  const newest = list[0].at, failed = list.filter(l => !l.ok).length;
+  if (newest !== launchSeen) {
+    if (launchSeen && Date.now() - new Date(newest).getTime() < 120_000) wrap.open = true;
+    launchSeen = newest;
+  }
+  fill('launches-sum', icon('chevron'), `Launch history (24 h)`, pill(String(list.length)), failed ? pill(`${failed} failed`, 'red') : null);
   const tickets = new Map((S.tickets?.items || []).map(t => [t.ticket, t]));
-  fill('launches', el('div', { class: 'sub-head' }, 'Recent launches'), list.map(l => {
+  fill('launches', list.map(l => {
     const t = tickets.get(l.ticket);
     const moved = t && new Date(t.audit?.updated || t.updated || 0) > new Date(l.at);
     const a = agentOf(l.ticket), mine = l.ok && a && new Date(a.started) >= new Date(new Date(l.at).getTime() - 60_000);
