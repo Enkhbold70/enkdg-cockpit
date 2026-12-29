@@ -234,6 +234,8 @@ function nextStep(t, q, running) {
     : 'Closing: answer the takeover question in its terminal window. The card leaves this list once Stop-Ticket marks it done.');
   if (running || t.status !== 'active' || !q) return null;
   const relayLive = relayRunning();
+  const mine = prsWaitingOnMe(t.ticket);
+  if (mine.length) return el('div', { class: 'next bad' }, `PR waits on you: ${mine.map(p => `${p.PR} (${p.Needed || p.Next})`).join('; ')}. Resume the ticket to answer.`);
   const text = q.status === 'DONE' ? 'Done: CI finished and the handoff is complete. Close the ticket.'
     : q.status === 'READY' ? (relayLive ? 'Package ready: the live /ci-relay will finish the handoff (build note, Pending QA).'
       : 'Package ready, but no /ci-relay is live: start it to finish the handoff (build note, Pending QA).')
@@ -242,6 +244,8 @@ function nextStep(t, q, running) {
     : null;
   return text ? el('div', { class: `next ${q.status === 'DONE' ? 'done' : ['FAILED', 'RELEASED'].includes(q.status) ? 'bad' : ''}` }, text) : null;
 }
+// My open PRs for the ticket whose next move is mine (pr-status: WaitingOn "me").
+const prsWaitingOnMe = key => (S.prs?.items?.mine || []).filter(p => p.Ticket === key && p.WaitingOn === 'me');
 function cardActions(t, q, running) {
   const closing = closingOf(t.ticket);
   if (closing?.hosted) return el('button', { type: 'button', class: 'primary sm', 'data-log': closing.hosted.id, 'data-goto': 'sessions' }, 'Answer');
@@ -251,6 +255,8 @@ function cardActions(t, q, running) {
   const btn = (cls, attrs, label) => el('button', { type: 'button', class: `${cls} sm`, ...attrs }, label);
   const resume = btn('ghost', { 'data-cmd': 'ticket.launch', 'data-ticket': t.ticket, 'data-resume': '1', title: 'Continue /ticket-work from where it stopped',
     'data-confirm': `Open a new terminal window running:\n\n/ticket-work ${t.ticket} --resume\n\nIt loads the ticket's notes and audit and continues from the first stage not yet proven, exactly as Start-Ticket.ps1 -Launch does.` }, 'Resume');
+  // A reviewer waits on an answer: closing now would drop the session that should reply.
+  if (prsWaitingOnMe(t.ticket).length) { resume.className = 'primary sm'; return [resume]; }
   if (q?.status === 'DONE') return [btn('primary', { 'data-cmd': 'ticket.close', 'data-ticket': t.ticket,
     'data-confirm': `Close ${t.ticket}?\n\nRuns /tickets finish ${t.ticket} here, under Sessions (no terminal window). Its finished session still owns the ticket, so it asks for your yes to take it over; you answer in its reply box. Then it runs Stop-Ticket: the ticket is marked done and its VM lease released, and the session ends by itself. Worktrees, branches, the PR and Jira are not touched.` }, 'Close')];
   // Never reached CI and idle a day: an abandoned run you may close (the server checks the same).
@@ -913,7 +919,7 @@ function openTicket(key) {
   Object.assign(drawer, { key, kind: 'ticket', data: null, error: null, stick: true });
   if (!['progress', 'activity', 'audit', 'ci'].includes(drawer.tab)) drawer.tab = 'progress';
   $('drawer').hidden = false; document.body.classList.add('drawer-open');
-  body.replaceChildren(skeleton(4));
+  body.replaceChildren(...[skeleton(4)].flat());
   clearInterval(drawer.timer);
   drawer.timer = setInterval(loadDrawer, 5000);
   loadDrawer();
@@ -961,7 +967,7 @@ function openVm(name) {
   Object.assign(drawer, { key: name, kind: 'vm', data: null, error: null });
   if (!['overview', 'operations', 'checkpoints'].includes(drawer.tab)) drawer.tab = 'overview';
   $('drawer').hidden = false; document.body.classList.add('drawer-open');
-  $('drawer-body').replaceChildren(skeleton(4));
+  $('drawer-body').replaceChildren(...[skeleton(4)].flat());
   clearInterval(drawer.timer);
   drawer.timer = setInterval(loadDrawer, 30_000);
   loadDrawer();
