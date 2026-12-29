@@ -12,7 +12,7 @@ function ctx(requests: any[] = []) {
   const started: any[] = [];
   const host = { start: (x: any) => { started.push(x); return { id: 'S1' }; } } as any;
   const cfg = {
-    stateDir, devRoot: root, models: { default: { model: 'm', effort: 'medium' }, review: { model: 'r', effort: 'low' } },
+    stateDir, devRoot: root, models: { default: { model: 'm', effort: 'medium' }, review: { model: 'r', effort: '', permissionMode: 'auto' } },
     modelChoices: [], repos: {}, reviewApprovalsEnough: 2,
   } as any;
   const c: Ctx = { cfg, host, dataDir: root, requests: () => requests };
@@ -25,6 +25,7 @@ test('review.run starts one /review-queue session for the named PR and logs the 
   assert.equal(started[0].prompt, '/review-queue rp-x#5');
   assert.equal(started[0].model, 'r');
   assert.equal(started[0].oneShot, true);
+  assert.equal(started[0].permissionMode, 'auto');
   assert.match(fs.readFileSync(path.join(root, 'actions.jsonl'), 'utf8'), /"id":"review.run".*"ok":true/);
 });
 

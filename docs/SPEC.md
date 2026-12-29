@@ -188,7 +188,7 @@ Opus 5.6 $4/$20, Sonnet 5.6 $2/$10, Haiku 5.5 $0.10/$0.50.
 | `/ticket-work --dry` | Opus 5.6 | medium | Same reasoning, no publication |
 | Hard ticket (manual toggle on the card) | Fable 5.2 | high | Only when Opus failed or the ticket is cross-version/replication-heavy |
 | `/ticket-review`, skills/rules **Check** | Opus 5.6 | high | Independent judgment; rare |
-| `/review-queue` | Opus 5.6 | medium | Others' code, but drafts only; I approve |
+| `/review-queue` | Opus 5.5 | CLI default | Same as the scheduled Run-ReviewQueue.ps1 (`--permission-mode auto`); never differ |
 | `/ci-relay` tick | Sonnet 5.6 | medium | Rule-following Jira/GitHub steps; started only when the queue has an actionable entry |
 | Free dev session | Opus 5.6 (selectable) | medium | Per session; I can switch |
 | Morning brief, summaries, Jira status refresh, unknown build failure first pass | Haiku 5.5 | low | Read and summarize only, no writes |
@@ -213,7 +213,7 @@ Note: IT managed settings force Haiku for sub-agents inside sessions; the top-le
 - Output goes to `data\runs\<id>.log`; the UI shows the tail and a filtered error view.
 
 Implemented (server/commands.ts, every call appended to `data\actions.jsonl`):
-- `review.run {pr}`: one-shot `/review-queue <repo#n>` session (Opus 5.6, medium). Refused when STOP is set or
+- `review.run {pr}`: one-shot `/review-queue <repo#n>` session run exactly as Run-ReviewQueue.ps1 runs it. Refused when STOP is set or
   the PR already has `reviewApprovalsEnough` (2) developer approvals. The skill keeps its own posting rules.
 - `ticket.run`, `ticket.resume`, `session.free`, `session.send`, `session.permission`, `session.stop`,
   `session.remove`, `stop.set`, `stop.clear`. Permission prompts are answered only by a click in the UI.

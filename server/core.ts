@@ -19,7 +19,8 @@ export interface Config {
   devRoot: string;
   claudeExe?: string;
   ghExe: string;
-  models: Record<string, { model: string; effort: string }>;
+  /** effort "" = the CLI default; permissionMode "auto" = no prompts, as the scheduled jobs run. */
+  models: Record<string, { model: string; effort: string; permissionMode?: string }>;
   modelChoices: string[];
   maxLive: number;
   /** PRs with this many developer approvals need no more review. */

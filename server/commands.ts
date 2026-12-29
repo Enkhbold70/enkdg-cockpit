@@ -72,7 +72,8 @@ export const COMMANDS: Record<string, Command> = {
       return { session: s.id };
     },
   },
-  // One PR through /review-queue, which owns the posting rules (Approve is only ever queued for my OK).
+  // One PR through /review-queue, run exactly as Run-ReviewQueue.ps1 runs it (config models.review mirrors its
+  // model and permission mode). The skill owns the posting rules; Approve is only ever queued for my OK.
   'review.run': {
     confirm: true,
     run(ctx, p) {
@@ -83,7 +84,7 @@ export const COMMANDS: Record<string, Command> = {
       const m = model(ctx, 'review');
       const s = ctx.host.start({
         kind: 'review', title: `review ${pr}`, subject: `review:${pr}`, cwd: ctx.cfg.devRoot, model: m.model, effort: m.effort,
-        prompt: `/review-queue ${pr}`, oneShot: true,
+        prompt: `/review-queue ${pr}`, oneShot: true, permissionMode: m.permissionMode,
       });
       return { session: s.id };
     },

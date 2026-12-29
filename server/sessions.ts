@@ -16,7 +16,7 @@ export interface Session {
   status: SessionStatus; message: string; createdAt: string; updatedAt: string;
   pending: PendingPermission | null; costUsd: number; turns: number; env: Record<string, string>;
   /** End the process after the first finished turn (a one-off job such as one PR review). */
-  oneShot?: boolean; subject?: string;
+  oneShot?: boolean; subject?: string; permissionMode?: string;
 }
 export interface LogLine { at: string; kind: 'user' | 'text' | 'tool' | 'result' | 'system' | 'error' | 'permission'; text: string }
 
@@ -56,7 +56,7 @@ export class SessionHost extends EventEmitter {
   // ------------------------------------------------------------ public API
   start(x: {
     kind: SessionKind; title: string; ticket?: string; cwd: string; model: string; effort: string; prompt: string;
-    env?: Record<string, string>; oneShot?: boolean; subject?: string;
+    env?: Record<string, string>; oneShot?: boolean; subject?: string; permissionMode?: string;
   }): Session {
     if (this.liveCount() >= this.o.maxLive) throw new Error(`At most ${this.o.maxLive} sessions may run at once.`);
     if (x.ticket && this.sessions.some(s => s.ticket === x.ticket && this.isLive(s))) throw new Error(`${x.ticket} already has a running session here.`);
@@ -65,7 +65,7 @@ export class SessionHost extends EventEmitter {
       id: crypto.randomUUID(), claudeSessionId: crypto.randomUUID(), started: false,
       kind: x.kind, title: x.title.replace(SAFE_NAME, '').slice(0, 80) || 'session', ticket: x.ticket, cwd: x.cwd,
       model: x.model, effort: x.effort, status: 'working', message: 'Starting', createdAt: iso(), updatedAt: iso(),
-      pending: null, costUsd: 0, turns: 0, env: x.env ?? {}, oneShot: x.oneShot, subject: x.subject,
+      pending: null, costUsd: 0, turns: 0, env: x.env ?? {}, oneShot: x.oneShot, subject: x.subject, permissionMode: x.permissionMode,
     };
     this.sessions.unshift(s);
     this.send(s.id, x.prompt);
@@ -128,8 +128,9 @@ export class SessionHost extends EventEmitter {
 
   // ------------------------------------------------------------ process
   private spawn(s: Session): ChildProcess {
-    const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-      '--model', s.model, '--effort', s.effort, '--permission-prompts', 'host', '--name', s.title,
+    const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--model', s.model,
+      ...(s.effort ? ['--effort', s.effort] : []),
+      ...(s.permissionMode ? ['--permission-mode', s.permissionMode] : ['--permission-prompts', 'host']), '--name', s.title,
       ...(s.started ? ['--resume', s.claudeSessionId] : ['--session-id', s.claudeSessionId])];
     const env = { ...this.o.baseEnv(), ...s.env };
     const p = spawn(this.o.claudeExe, args, { cwd: s.cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
