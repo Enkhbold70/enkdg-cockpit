@@ -1,4 +1,4 @@
-// EnkDG server: read-only dashboard (phase 1), bound to this computer only.
+// EnkDG Cockpit server: read-only dashboard (phase 1), bound to this computer only.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -98,11 +98,11 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.on('error', (e: any) => {
-  console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is already in use (EnkDG may already be running).` : e);
+  console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is already in use (EnkDG Cockpit may already be running).` : e);
   process.exit(1);
 });
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`EnkDG is running at http://localhost:${PORT}`);
+  console.log(`EnkDG Cockpit is running at http://localhost:${PORT}`);
   const s = cfg.refreshSeconds;
   setInterval(publish, s.files * 1000);
   void refreshAsync('repos'); setInterval(() => void refreshAsync('repos'), s.repos * 1000);

@@ -1,9 +1,9 @@
 {
-  "name": "enkdg",
+  "name": "enkdg-cockpit",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "EnkDG: personal local dashboard and command center for Prism development work.",
+  "description": "EnkDG Cockpit: personal local dashboard and command center for Prism development work.",
   "engines": { "node": ">=24" },
   "scripts": {
     "start": "node server/main.ts",

@@ -1,6 +1,6 @@
-# EnkDG
+# EnkDG Cockpit
 
-Personal local dashboard and command center (Enkhbold Digital). Read `docs/SPEC.md` before changing it.
+Personal local dashboard and command center (EnkDG = Enkhbold Digital). Read `docs/SPEC.md` before changing it.
 
 - Node 24 runs the TypeScript directly: no build step, no npm dependencies. Use only erasable TypeScript syntax
   and `.ts` import extensions.

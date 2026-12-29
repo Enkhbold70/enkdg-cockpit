@@ -1,10 +1,10 @@
-# EnkD — specification (draft v0.2, 2026-12-29)
+# EnkDG Cockpit — specification (draft v0.3, 2026-12-29)
 
-EnkD (Enkhbold Digital): one local web app where I run my whole day: tickets, development sessions, CI,
+EnkDG Cockpit (EnkDG = Enkhbold Digital): one local web app where I run my whole day: tickets, development sessions, CI,
 lab VMs, code review, schedules and the skills/rules that drive the agents. Single user (me), this machine only.
 
-Decisions (2026-12-29): name EnkD; starts automatically at logon; notifications both desktop and phone;
-`C:\dev\.claude` goes under git (remote on the personal account, pending the push check in §14);
+Decisions (2026-12-29): name EnkDG Cockpit, repo and folder `enkdg-cockpit`; starts automatically at logon;
+notifications both desktop and phone; `C:\dev\.claude` stays out of git for now (only read by the cockpit);
 models are chosen per session type for token efficiency (§6.1).
 
 ## 1. Goals and non-goals
@@ -71,7 +71,7 @@ Ideas to borrow, by phase:
 ```
  Browser (localhost:4520)
       │  SSE + JSON API (Host/Origin + per-launch token)
- ┌────▼─────────────────── EnkD server (Node 24, rule-based) ───────────────────────┐
+ ┌────▼────────────── EnkDG Cockpit server (Node 24, rule-based) ───────────────────┐
  │ Readers          Command registry      Session host            Watchdog/Notifier │
  │ state, logs,     typed, allowlisted    claude -p stream-json   timers, toasts    │
  │ git, gh, Jenkins → scripts & skills    one per session         phone push (opt.) │
@@ -84,9 +84,10 @@ Ideas to borrow, by phase:
   rp-* repos, gh, Jenkins
 ```
 
-- Location: `C:\dev\EnkD` (own git repo). Data under `C:\dev\EnkD\data` (gitignored).
+- Location: `C:\dev\enkdg-cockpit` (own git repo). Data under `C:\dev\enkdg-cockpit\data` (gitignored).
 - Port 4520 (MyAgenticAI uses 4517; both may run).
-- Autostart: Windows scheduled task "EnkD" at logon (hidden window, restart on failure); `enkd.cmd` starts it by hand.
+- Autostart: Windows scheduled task "EnkDG Cockpit" at logon (hidden window, restart on failure);
+  `enkdg-cockpit.cmd` starts it by hand.
 - UI language English. A per-launch random token is required on every POST (in addition to Host/Origin).
 
 ## 5. Modules (screens)
@@ -162,7 +163,7 @@ Every portal action: time (shown in Pacific), action id, parameters, exit code, 
 ## 6. Session host
 
 - Spawn: `claude.exe -p --input-format stream-json --output-format stream-json --verbose --model <m>
-  --name "EnkD <title>" --settings <session settings> --session-id <id>` (later `--resume <id>`),
+  --name "EnkDG <title>" --settings <session settings> --session-id <id>` (later `--resume <id>`),
   `cwd` = worktree or repo, env cleaned of parent session variables.
 - `--model` is always passed explicitly: managed settings otherwise force Haiku.
 - First message is the skill command (`/ticket-work …`, `/ci-relay tick`, `/ticket-review …`) or my text.
@@ -256,7 +257,6 @@ Phone push only for the first three and for anything waiting more than 30 minute
 
 ## 14. Open items
 
-1. `C:\dev\.claude` and `C:\dev\EnkD` remotes on the personal GitHub account: confirm that company-internal
-   content may be stored there (hostnames, Jira site, VM names, CI layout). `config.ps1`, `logs`, `state`
-   and `settings.local.json` are never committed. The personal account must be signed in to `gh`
-   (only the work account is today).
+1. Remote for `enkdg-cockpit` on the personal GitHub account (Enkhbold70): an empty private repo is created by
+   hand on github.com and pushed through the `github-personal` SSH alias, so `gh` stays on the work account.
+   The code holds local paths and the Jira site name; no credentials.

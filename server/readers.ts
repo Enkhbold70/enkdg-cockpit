@@ -95,8 +95,8 @@ export function readVms(cfg: Config): Section<VmView[]> {
 // ---------------------------------------------------------------- scheduled tasks
 export interface TaskView { name: string; status: string; lastRun: string; lastResult: string; nextRun: string; ok: boolean; error?: string }
 
-// 0 = success, 0x41301 = running, 0x41303 = has not run yet.
-const OK_RESULTS = new Set(['0', '267009', '267011']);
+// 0 = success, 0x41301 = running, 0x41303 = has not run yet, 0xC000013A = console window closed by the user.
+const OK_RESULTS = new Set(['0', '267009', '267011', '-1073741510']);
 
 export async function readSchedules(cfg: Config): Promise<Section<TaskView[]>> {
   const items = await Promise.all(cfg.scheduledTasks.map(async (tn): Promise<TaskView> => {

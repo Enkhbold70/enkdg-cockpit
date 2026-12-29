@@ -3,58 +3,90 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>EnkDG</title>
+  <title>Dev Cockpit</title>
   <link rel="icon" href="icon.svg">
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
-  <header class="top">
-    <div class="brand"><img src="icon.svg" alt=""><span>EnkDG</span><small>Enkhbold Digital</small></div>
-    <div class="chips" id="chips"></div>
-    <div class="right">
-      <span id="updated" class="muted"></span>
-      <button id="refresh" type="button">Refresh all</button>
+  <div class="shell">
+    <aside class="side">
+      <div class="brand">
+        <img src="icon.svg" alt="">
+        <b>Dev Cockpit</b>
+      </div>
+      <nav id="nav" class="nav"></nav>
+      <div class="side-foot">
+        <div id="status" class="status"></div>
+        <button id="theme" class="ghost" type="button" title="Switch theme"></button>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="bar">
+        <div>
+          <h1 id="greeting">Cockpit</h1>
+          <div id="updated" class="muted small"></div>
+        </div>
+        <button id="refresh" class="primary" type="button">Refresh all</button>
+      </header>
+
+      <section id="overview" class="block">
+        <div id="stats" class="stats"></div>
+        <div class="panel">
+          <div class="panel-head"><h2>Needs me</h2><span id="needs-count" class="pill"></span></div>
+          <ul id="needs" class="needs"></ul>
+        </div>
+      </section>
+
+      <section id="tickets" class="block">
+        <div class="panel">
+          <div class="panel-head"><h2>Tickets</h2><span id="tickets-count" class="pill"></span></div>
+          <div id="tickets-active" class="cards"></div>
+          <details id="tickets-idle-wrap" class="fold">
+            <summary id="tickets-idle-sum"></summary>
+            <div id="tickets-idle" class="cards"></div>
+          </details>
+        </div>
+      </section>
+
+      <section id="ci" class="block">
+        <div class="panel">
+          <div class="panel-head"><h2>CI queue</h2><span id="ci-count" class="pill"></span></div>
+          <div id="ci-list" class="stack"></div>
+        </div>
+      </section>
+
+      <section id="prs" class="block">
+        <div class="panel">
+          <div class="panel-head"><h2>Pull requests</h2><button class="ghost sm" data-refresh="prs" type="button">Refresh</button></div>
+          <div id="prs-list" class="stack"></div>
+        </div>
+      </section>
+
+      <section id="schedules" class="block">
+        <div class="panel">
+          <div class="panel-head"><h2>Schedules</h2><button class="ghost sm" data-refresh="schedules" type="button">Refresh</button></div>
+          <div id="schedules-list" class="stack"></div>
+        </div>
+      </section>
+
+      <section id="vms" class="block">
+        <div class="panel">
+          <div class="panel-head"><h2>Lab VMs</h2><span id="vms-count" class="pill"></span></div>
+          <div id="vms-list" class="vms"></div>
+        </div>
+      </section>
+
+      <section id="repos" class="block">
+        <div class="panel">
+          <div class="panel-head"><h2>Repositories</h2><button class="ghost sm" data-refresh="repos" type="button">Refresh</button></div>
+          <div id="repos-list" class="stack"></div>
+        </div>
+      </section>
+
+      <footer class="muted small">Phase 1 · read-only · localhost only</footer>
     </div>
-  </header>
-
-  <main>
-    <section id="needs" class="panel wide">
-      <h2>Needs me</h2>
-      <ul id="needs-list" class="needs"></ul>
-    </section>
-
-    <section class="panel wide">
-      <h2>Tickets <span class="count" id="tickets-count"></span></h2>
-      <div id="tickets" class="cards"></div>
-    </section>
-
-    <section class="panel">
-      <h2>CI queue <span class="count" id="ci-count"></span></h2>
-      <div id="ci"></div>
-    </section>
-
-    <section class="panel">
-      <h2>My pull requests <button class="mini" data-refresh="prs" type="button">↻</button></h2>
-      <div id="prs"></div>
-    </section>
-
-    <section class="panel">
-      <h2>Lab VMs</h2>
-      <div id="vms" class="vms"></div>
-    </section>
-
-    <section class="panel">
-      <h2>Schedules <button class="mini" data-refresh="schedules" type="button">↻</button></h2>
-      <div id="schedules"></div>
-    </section>
-
-    <section class="panel wide">
-      <h2>Repositories <button class="mini" data-refresh="repos" type="button">↻</button></h2>
-      <div id="repos"></div>
-    </section>
-  </main>
-
-  <footer class="muted">Phase 1 · read-only · localhost only</footer>
+  </div>
   <script src="app.js"></script>
 </body>
 </html>
