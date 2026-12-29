@@ -1,0 +1,25 @@
+{
+  "port": 4520,
+  "timeZone": "America/Los_Angeles",
+  "stateDir": "C:\\dev\\.claude\\state",
+  "toolsDir": "C:\\dev\\.claude\\tools",
+  "ticketLogs": "C:\\dev\\TicketLogs",
+  "repos": {
+    "rp-dev-server": "C:\\dev\\rp-dev-server",
+    "rp-dev-client": "C:\\dev\\rp-dev-client",
+    "rp-dev-client-ng": "C:\\dev\\rp-dev-client-ng",
+    "rp-dev-translations": "C:\\dev\\rp-dev-translations",
+    "rp-dev-build": "C:\\dev\\rp-dev-build",
+    "PrismNG": "C:\\dev\\PrismNG",
+    "rp-prism-backend": "C:\\dev\\rp-prism-backend"
+  },
+  "scheduledTasks": [
+    "\\Prism CI Queue Watcher",
+    "\\Prism Review Queue",
+    "\\Prism Build Automation\\Prism Nightly Build Install",
+    "\\Claude Code - Client"
+  ],
+  "refreshSeconds": { "files": 15, "repos": 60, "schedules": 60, "prs": 600 },
+  "relayStaleMinutes": 15,
+  "ticketIdleHours": 24
+}

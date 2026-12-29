@@ -1,0 +1,184 @@
+// Read-only views of the existing tooling state. Nothing here writes outside EnkDG.
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseCsv, readJson, run, tailLines, type Config } from './core.ts';
+
+export interface Section<T> { at: string; items: T; error?: string }
+const now = () => new Date().toISOString();
+const minutesSince = (iso?: string) => (iso ? (Date.now() - Date.parse(iso)) / 60_000 : NaN);
+
+// ---------------------------------------------------------------- STOP
+export function readStop(cfg: Config) {
+  const file = path.join(cfg.stateDir, 'bugfix-agent.STOP');
+  return { set: fs.existsSync(file), file };
+}
+
+// ---------------------------------------------------------------- CI queue + relay
+export const ACTIONABLE = ['PACKAGE_RUNNING', 'READY', 'FAILED', 'NO_RUN', 'INSTALLER_MISSING'];
+export const CLOSED = ['DONE', 'RELEASED'];
+
+export interface QueueEntry {
+  ticket: string; status: string; handledStatus?: string; prs?: string[]; line?: string; base?: string;
+  pushedAt?: string; lastChecked?: string; lastError?: string; reason?: string; headVerified?: boolean;
+  package?: { number?: number; result?: string; building?: boolean; url?: string } | null;
+  check?: { number?: number; result?: string; building?: boolean; url?: string } | null;
+  installer?: { path?: string; version?: string; written?: string } | null;
+  actionable?: boolean;
+}
+
+export function readQueue(cfg: Config): Section<QueueEntry[]> {
+  const r = readJson<QueueEntry[] | QueueEntry>(path.join(cfg.stateDir, 'ci-queue.json'));
+  if (r.error) return { at: now(), items: [], error: r.error };
+  const list = r.value == null ? [] : Array.isArray(r.value) ? r.value : [r.value];
+  for (const e of list) e.actionable = ACTIONABLE.includes(e.status) && e.status !== (e.handledStatus ?? '');
+  return { at: now(), items: list };
+}
+
+export function readRelay(cfg: Config) {
+  const r = readJson<{ session?: string; heartbeat?: string }>(path.join(cfg.stateDir, 'ci-relay.json'));
+  if (r.error) return { alive: false, error: r.error };
+  if (r.missing || !r.value?.heartbeat) return { alive: false, never: true };
+  const age = minutesSince(r.value.heartbeat);
+  return { alive: age < cfg.relayStaleMinutes, session: r.value.session, heartbeat: r.value.heartbeat, ageMinutes: Math.round(age) };
+}
+
+// ---------------------------------------------------------------- tickets
+export interface TicketView {
+  ticket: string; status: string; line?: string; vm?: string | null; session?: string;
+  created?: string; updated?: string; repos: { name: string; branch?: string; base?: string; path?: string }[];
+  audit?: { updated: string; last: string[] }; idleHours?: number; error?: string;
+}
+
+export function readTickets(cfg: Config): Section<TicketView[]> {
+  const dir = path.join(cfg.stateDir, 'tickets');
+  if (!fs.existsSync(dir)) return { at: now(), items: [], error: `missing ${dir}` };
+  const items: TicketView[] = [];
+  for (const f of fs.readdirSync(dir).filter(f => /^[A-Z]+-\d+\.json$/i.test(f))) {
+    const ticket = f.replace(/\.json$/i, '');
+    const r = readJson<any>(path.join(dir, f));
+    if (!r.value) { items.push({ ticket, status: 'unreadable', repos: [], error: r.error }); continue; }
+    const m = r.value;
+    const v: TicketView = {
+      ticket: m.ticket ?? ticket, status: m.status ?? 'unknown', line: m.line, vm: m.vm, session: m.session,
+      created: m.created, updated: m.updated,
+      repos: Object.entries(m.repos ?? {}).map(([name, x]: [string, any]) => ({ name, branch: x?.branch, base: x?.base, path: x?.path })),
+    };
+    const audit = path.join(cfg.ticketLogs, `${v.ticket}.md`);
+    if (fs.existsSync(audit)) {
+      const st = fs.statSync(audit);
+      v.audit = { updated: st.mtime.toISOString(), last: tailLines(audit, 3) };
+    }
+    const last = Math.max(Date.parse(v.updated ?? '') || 0, Date.parse(v.audit?.updated ?? '') || 0);
+    if (last) v.idleHours = Math.round((Date.now() - last) / 3_600_000);
+    items.push(v);
+  }
+  items.sort((a, b) => (b.audit?.updated ?? b.updated ?? '').localeCompare(a.audit?.updated ?? a.updated ?? ''));
+  return { at: now(), items };
+}
+
+// ---------------------------------------------------------------- lab VMs
+export interface VmView { name: string; inventory: Record<string, unknown>; lease: unknown; busy: boolean }
+
+export function readVms(cfg: Config): Section<VmView[]> {
+  const inv = readJson<Record<string, Record<string, unknown>>>(path.join(cfg.toolsDir, '.vm-inventory.json'));
+  const leases = readJson<Record<string, unknown>>(path.join(cfg.stateDir, 'vm-leases.json'));
+  const busy = new Set(fs.existsSync(cfg.stateDir)
+    ? fs.readdirSync(cfg.stateDir).map(f => /^vm-(.+)\.busy$/.exec(f)?.[1]).filter((x): x is string => !!x) : []);
+  const names = new Set([...Object.keys(inv.value ?? {}), ...Object.keys(leases.value ?? {}), ...busy]);
+  const items = [...names].sort().map(name => ({
+    name, inventory: inv.value?.[name] ?? {}, lease: leases.value?.[name] ?? null, busy: busy.has(name),
+  }));
+  const error = [inv.error, leases.error].filter(Boolean).join('; ') || undefined;
+  return { at: now(), items, error };
+}
+
+// ---------------------------------------------------------------- scheduled tasks
+export interface TaskView { name: string; status: string; lastRun: string; lastResult: string; nextRun: string; ok: boolean; error?: string }
+
+// 0 = success, 0x41301 = running, 0x41303 = has not run yet.
+const OK_RESULTS = new Set(['0', '267009', '267011']);
+
+export async function readSchedules(cfg: Config): Promise<Section<TaskView[]>> {
+  const items = await Promise.all(cfg.scheduledTasks.map(async (tn): Promise<TaskView> => {
+    const r = await run('schtasks', ['/query', '/fo', 'csv', '/v', '/tn', tn], { timeoutMs: 20_000 });
+    const rows = parseCsv(r.out);
+    if (r.code || rows.length < 2) {
+      return { name: tn, status: 'not found', lastRun: '', lastResult: '', nextRun: '', ok: false, error: (r.err || r.out).trim().slice(0, 300) };
+    }
+    const h = rows[0], v = rows[1], get = (k: string) => v[h.indexOf(k)] ?? '';
+    const lastResult = get('Last Result');
+    return {
+      name: tn, status: get('Status'), lastRun: get('Last Run Time'), nextRun: get('Next Run Time'), lastResult,
+      ok: get('Scheduled Task State') !== 'Disabled' && OK_RESULTS.has(lastResult),
+    };
+  }));
+  return { at: now(), items };
+}
+
+// ---------------------------------------------------------------- repos
+export interface RepoView { name: string; path: string; branch: string; dirty: number; ahead?: number; behind?: number; error?: string }
+
+export async function readRepos(cfg: Config): Promise<Section<RepoView[]>> {
+  const items = await Promise.all(Object.entries(cfg.repos).map(async ([name, p]): Promise<RepoView> => {
+    if (!fs.existsSync(p)) return { name, path: p, branch: '', dirty: 0, error: 'folder missing' };
+    const git = (...a: string[]) => run('git', ['-c', 'core.quotepath=off', '-C', p, ...a], { timeoutMs: 30_000 });
+    const [b, s, ab] = await Promise.all([
+      git('rev-parse', '--abbrev-ref', 'HEAD'),
+      git('status', '--porcelain=v1', '--untracked-files=normal'),
+      git('rev-list', '--left-right', '--count', '@{upstream}...HEAD'),
+    ]);
+    if (b.code) return { name, path: p, branch: '', dirty: 0, error: b.err.trim().slice(0, 300) };
+    const v: RepoView = { name, path: p, branch: b.out.trim(), dirty: s.out.split('\n').filter(Boolean).length };
+    const m = /^(\d+)\s+(\d+)/.exec(ab.out.trim());
+    if (!ab.code && m) { v.behind = +m[1]; v.ahead = +m[2]; }
+    return v;
+  }));
+  return { at: now(), items };
+}
+
+// ---------------------------------------------------------------- pull requests
+export async function readPrs(cfg: Config): Promise<Section<Record<string, any>>> {
+  const script = path.join(cfg.toolsDir, 'Get-PrStatus.ps1');
+  const r = await run('powershell', ['-NoProfile', '-NonInteractive', '-File', script, '-Json'], { timeoutMs: 180_000 });
+  const start = r.out.indexOf('{');
+  if (r.code || start < 0) return { at: now(), items: {}, error: (r.err || r.out).trim().slice(-500) || `exit ${r.code}` };
+  try {
+    return { at: now(), items: JSON.parse(r.out.slice(start)) };
+  } catch (e: any) {
+    return { at: now(), items: {}, error: `Get-PrStatus JSON: ${e.message}` };
+  }
+}
+
+// ---------------------------------------------------------------- what needs me
+export interface NeedItem { level: 'red' | 'amber'; area: string; text: string; ticket?: string; url?: string }
+
+export function needsMe(s: {
+  stop: ReturnType<typeof readStop>; queue: Section<QueueEntry[]>; relay: ReturnType<typeof readRelay>;
+  tickets: Section<TicketView[]>; schedules?: Section<TaskView[]>; prs?: Section<Record<string, any>>; cfg: Config;
+}): NeedItem[] {
+  const out: NeedItem[] = [];
+  if (s.stop.set) out.push({ level: 'red', area: 'STOP', text: 'bugfix-agent.STOP is set: all agent work is halted.' });
+  for (const sec of [s.queue, s.tickets, s.schedules, s.prs]) {
+    if (sec?.error) out.push({ level: 'amber', area: 'Reader', text: sec.error });
+  }
+  for (const e of s.queue.items.filter(x => x.actionable)) {
+    if (e.status === 'FAILED') {
+      out.push({ level: 'red', area: 'CI', ticket: e.ticket, text: `Build failed (${e.prs?.join(', ') ?? ''})`, url: e.package?.url ?? e.check?.url });
+    } else if (!s.relay.alive) {
+      out.push({ level: 'amber', area: 'CI', ticket: e.ticket, text: `${e.status} is waiting, but no CI relay is running` });
+    }
+  }
+  for (const t of s.tickets.items) {
+    if (t.error) out.push({ level: 'amber', area: 'Ticket', ticket: t.ticket, text: t.error });
+    else if (t.status === 'active' && (t.idleHours ?? 0) >= s.cfg.ticketIdleHours) {
+      out.push({ level: 'amber', area: 'Ticket', ticket: t.ticket, text: `Active but idle for ${t.idleHours} h` });
+    }
+  }
+  for (const t of s.schedules?.items ?? []) {
+    if (!t.ok) out.push({ level: 'amber', area: 'Schedule', text: `${t.name}: ${t.status || 'unknown'}, last result ${t.lastResult || 'n/a'}` });
+  }
+  for (const p of (s.prs?.items?.mine ?? []) as any[]) {
+    if (p.WaitingOn === 'me') out.push({ level: 'amber', area: 'PR', ticket: p.Ticket, text: `${p.PR}: ${p.Next ?? p.Action ?? 'my move'}`, url: p.Url });
+  }
+  return out;
+}
