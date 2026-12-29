@@ -102,6 +102,38 @@ test('ticket.launch runs Start-Ticket -Launch with the prompt; refused under STO
   assert.equal(scripts.length, 1);
 });
 
+test('ticket.launch refuses a ticket whose own session is running', async () => {
+  const { c, scripts } = ctx();
+  c.agents = () => ({ 'RPI-9': { pid: 42 } });
+  await assert.rejects(runCommand(c, 'ticket.launch', { ticket: 'RPI-9', resume: true }, true), /already running \(PID 42\)/);
+  assert.equal(scripts.length, 0);
+});
+
+test('ticket.close runs Stop-Ticket only for a CI DONE ticket that is not running', async () => {
+  const { c, scripts, stateDir } = ctx();
+  const queue = (status: string) => fs.writeFileSync(path.join(stateDir, 'ci-queue.json'), JSON.stringify([{ ticket: 'RPI-9', status }]));
+  queue('READY');
+  await assert.rejects(runCommand(c, 'ticket.close', { ticket: 'RPI-9' }, true), /not CI DONE \(READY\)/);
+  queue('DONE');
+  c.agents = () => ({ 'RPI-9': { pid: 7 } });
+  await assert.rejects(runCommand(c, 'ticket.close', { ticket: 'RPI-9' }, true), /still running/);
+  c.agents = () => ({});
+  await runCommand(c, 'ticket.close', { ticket: 'RPI-9' }, true);
+  assert.match(scripts[0].file, /Stop-Ticket\.ps1$/);
+  assert.deepEqual(scripts[0].args, ['RPI-9']);
+});
+
+test('relay.launch refuses while a relay heartbeat is fresh, and opens one otherwise', async () => {
+  const { c, scripts, stateDir } = ctx();
+  c.cfg.relayStaleMinutes = 15;
+  fs.writeFileSync(path.join(stateDir, 'ci-relay.json'), JSON.stringify({ heartbeat: new Date().toISOString() }));
+  await assert.rejects(runCommand(c, 'relay.launch', {}, true), /already live/);
+  fs.writeFileSync(path.join(stateDir, 'ci-relay.json'), JSON.stringify({ heartbeat: '2020-01-01T00:00:00Z' }));
+  await runCommand(c, 'relay.launch', {}, true);
+  assert.match(scripts[0].file, /Start-Relay\.ps1$/);
+  await assert.rejects(runCommand(c, 'relay.launch', {}, true), /less than 2 minutes/);
+});
+
 test('unknown commands are rejected', async () => {
   const { c } = ctx();
   await assert.rejects(runCommand(c, 'shell.exec', {}, true), /Unknown command/);

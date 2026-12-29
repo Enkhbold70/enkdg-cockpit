@@ -1,14 +1,16 @@
 // Allowlisted commands. Every write the cockpit makes goes through here, is validated, and is logged.
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Config } from './core.ts';
-import { readStop, type ReviewRequest } from './readers.ts';
+import { type Config, ROOT, readJson } from './core.ts';
+import { readRelay, readStop, type ReviewRequest } from './readers.ts';
 import type { SessionHost, SessionKind } from './sessions.ts';
 
 export interface Ctx {
   cfg: Config; host: SessionHost; dataDir: string; requests?: () => ReviewRequest[];
   /** Runs a PowerShell script with the clean base environment; replaced in tests. */
   script?: (file: string, args: string[]) => Promise<{ code: number; out: string; err: string }>;
+  /** Ticket keys whose own Claude process is running (claude -n KEY). */
+  agents?: () => Record<string, { pid: number }>;
 }
 type Params = Record<string, unknown>;
 interface Command { confirm: boolean; run: (ctx: Ctx, p: Params) => unknown }
@@ -26,6 +28,13 @@ const str = (p: Params, k: string, re?: RegExp, max = 8000) => {
 };
 const optStr = (p: Params, k: string, re: RegExp) => (p[k] == null || p[k] === '' ? undefined : str(p, k, re));
 const ticketKey = (p: Params) => str(p, 'ticket', /^(?:RPI-)?\d{1,6}$/i).toUpperCase().replace(/^(\d+)$/, 'RPI-$1');
+
+/** A JSON file that must parse; a missing file reads as null. */
+function readJsonFile(file: string): any {
+  const r = readJson<any>(file);
+  if (r.error) throw new Error(r.error);
+  return r.value ?? null;
+}
 
 function notStopped(ctx: Ctx) {
   if (readStop(ctx.cfg).set) throw new Error('bugfix-agent.STOP is set. Clear it before starting agent work.');
@@ -56,6 +65,8 @@ export const COMMANDS: Record<string, Command> = {
     async run(ctx, p) {
       notStopped(ctx);
       const { ticket, prompt } = ticketPrompt(p);
+      const running = ctx.agents?.()[ticket];
+      if (running) throw new Error(`${ticket} is already running (PID ${running.pid}); a second session would be a second owner.`);
       // A double click must not open two owners for one ticket.
       const last = launched.get(ticket);
       if (last && Date.now() - last < 120_000) throw new Error(`${ticket} was opened ${Math.round((Date.now() - last) / 1000)} s ago; check its terminal tab.`);
@@ -66,6 +77,40 @@ export const COMMANDS: Record<string, Command> = {
       const out = `${r.out}\n${r.err}`.trim().split(/\r?\n/).slice(-6).join('\n');
       if (r.code) { launched.delete(ticket); throw new Error(`Start-Ticket failed: ${out}`); }
       return { ticket, prompt, output: out };
+    },
+  },
+  // A ticket whose CI is DONE: Stop-Ticket.ps1 marks it done and releases its VM lease. Worktrees stay.
+  'ticket.close': {
+    confirm: true,
+    async run(ctx, p) {
+      const ticket = ticketKey(p);
+      const running = ctx.agents?.()[ticket];
+      if (running) throw new Error(`${ticket} is still running (PID ${running.pid}); close it only after its session ends.`);
+      const q = readJsonFile(path.join(ctx.cfg.stateDir, 'ci-queue.json'));
+      const entry = [q ?? []].flat().find((e: any) => e?.ticket === ticket);
+      if (entry?.status !== 'DONE') throw new Error(`${ticket} is not CI DONE (${entry?.status ?? 'not in the CI queue'}); finish it first.`);
+      const r = await ctx.script!(path.join(ctx.cfg.toolsDir, 'Stop-Ticket.ps1'), [ticket]);
+      const out = `${r.out}\n${r.err}`.trim().split(/\r?\n/).slice(-6).join('\n');
+      if (r.code) throw new Error(`Stop-Ticket failed: ${out}`);
+      return { ticket, output: out };
+    },
+  },
+  // CI READY waits for /ci-relay (§10-§11). One live relay only: refused while its heartbeat is fresh.
+  'relay.launch': {
+    confirm: true,
+    async run(ctx) {
+      notStopped(ctx);
+      const relay: any = readRelay(ctx.cfg);
+      if (relay.error) throw new Error(`Cannot tell whether a relay is live: ${relay.error}`);
+      if (relay.alive) throw new Error(`A /ci-relay session is already live (heartbeat ${relay.ageMinutes} min ago).`);
+      const last = launched.get('ci-relay');
+      if (last && Date.now() - last < 120_000) throw new Error('/ci-relay was opened less than 2 minutes ago; check its window.');
+      launched.set('ci-relay', Date.now());
+      const r = await ctx.script!(path.join(ROOT, 'scripts', 'Start-Relay.ps1'),
+        ['-LaunchFile', path.join(ctx.dataDir, 'ci-relay.launch.ps1'), '-DevRoot', ctx.cfg.devRoot]);
+      const out = `${r.out}\n${r.err}`.trim().split(/\r?\n/).slice(-4).join('\n');
+      if (r.code) { launched.delete('ci-relay'); throw new Error(`Start-Relay failed: ${out}`); }
+      return { output: out };
     },
   },
   'session.free': {

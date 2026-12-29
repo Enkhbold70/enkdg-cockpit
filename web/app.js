@@ -204,12 +204,33 @@ function ticketCard(t, queue) {
     t.error ? el('div', { class: 'err' }, t.error) : null,
     t.status === 'active' || running ? runLine(t) : null,
     t.audit?.last?.length ? el('div', { class: 'last', title: t.audit.last.join('\n') }, t.audit.last.at(-1)) : null,
-    el('div', { class: 'foot' }, el('span', {}, `Updated ${ago(t.lastActivity || t.audit?.updated || t.updated)}`), t.idleHours != null ? el('span', {}, `idle ${t.idleHours} h`) : null,
-      running ? pill('running', 'green', 'Its own session is working; Resume would start a second owner.')
-      : t.status === 'active' ? el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'ticket.launch', 'data-ticket': t.ticket, 'data-resume': '1',
-        'data-confirm': `Open a new terminal window running:\n\n/ticket-work ${t.ticket} --resume\n\n` +
-          (t.idleHours != null && t.idleHours < 1 ? 'This ticket moved in the last hour: make sure its own session is not still running.\n' : '') +
-          'It runs exactly as Start-Ticket.ps1 -Launch does.' }, 'Resume') : null));
+    nextStep(t, q, running),
+    el('div', { class: 'foot' },
+      el('span', {}, [`Updated ${ago(t.lastActivity || t.audit?.updated || t.updated)}`, t.idleHours != null && `idle ${t.idleHours} h`].filter(Boolean).join(' · ')),
+      el('span', { class: 'actions' }, cardActions(t, q, running))));
+}
+// What the ticket waits for, in words, for the CI states the queue reports.
+function nextStep(t, q, running) {
+  if (running || t.status !== 'active' || !q) return null;
+  const relayLive = !!S.relay?.alive;
+  const text = q.status === 'DONE' ? 'Done: CI finished and the handoff is complete. Close the ticket.'
+    : q.status === 'READY' ? (relayLive ? 'Package ready: the live /ci-relay will finish the handoff (build note, Pending QA).'
+      : 'Package ready, but no /ci-relay is live: start it to finish the handoff (build note, Pending QA).')
+    : q.status === 'FAILED' ? 'CI failed: resume the ticket to fix it.'
+    : null;
+  return text ? el('div', { class: `next ${q.status === 'DONE' ? 'done' : q.status === 'FAILED' ? 'bad' : ''}` }, text) : null;
+}
+function cardActions(t, q, running) {
+  if (running) return pill('running', 'green', 'Its own session is working; Resume would start a second owner.');
+  if (t.status !== 'active') return null;
+  const btn = (cls, attrs, label) => el('button', { type: 'button', class: `${cls} sm`, ...attrs }, label);
+  const resume = btn('ghost', { 'data-cmd': 'ticket.launch', 'data-ticket': t.ticket, 'data-resume': '1', title: 'Continue /ticket-work from where it stopped',
+    'data-confirm': `Open a new terminal window running:\n\n/ticket-work ${t.ticket} --resume\n\nIt loads the ticket's notes and audit and continues from the first stage not yet proven, exactly as Start-Ticket.ps1 -Launch does.` }, 'Resume');
+  if (q?.status === 'DONE') return [btn('primary', { 'data-cmd': 'ticket.close', 'data-ticket': t.ticket,
+    'data-confirm': `Close ${t.ticket}?\n\nRuns Stop-Ticket.ps1 ${t.ticket}: marks the ticket file done and releases its VM lease. Worktrees, branches, the PR and Jira are not touched.` }, 'Close')];
+  if (q?.status === 'READY' && !S.relay?.alive) return [btn('primary', { 'data-cmd': 'relay.launch',
+    'data-confirm': 'Open a new terminal window running /ci-relay?\n\nIt finishes every ticket handed to the CI queue (build note, development result, Pending QA). Only one relay may be live; the cockpit refuses if one is.' }, 'Run /ci-relay'), resume];
+  return [resume];
 }
 // What each recent launch did: terminal window, then the ticket's own manifest and audit as it starts working.
 // A log, so it sits folded under the tickets; a fresh launch opens it once so the click gets feedback.
@@ -354,7 +375,11 @@ function renderToReview(showReviewed) {
     const approvals = r.approvedBy.length ? `approved by ${r.approvedBy.join(', ')}` : 'no approvals yet';
     let side;
     const qpos = (S.reviewPending || []).indexOf(r.pr) + 1;
+    const queuedOk = (S.reviews?.items?.approvals || []).find(x => x.pr === r.pr);
     if (r.enough) side = pill(`${r.devApprovals} approvals · enough`, 'green', 'Two developer approvals: no more review needed');
+    // Reviewed already: the approval waits for your OK, so another review run would find nothing to do.
+    else if (queuedOk && !busy) side = pill('Approval queued · your OK', 'amber',
+      `Reviewed at ${queuedOk.detail || 'its head'}; post it with /review-queue approve. Another review run would post nothing.`);
     else if (qpos) side = [pill(`Queued #${qpos}`, 'blue', 'Starts when the running review finishes'),
       el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'review.unqueue', 'data-pr': r.pr }, 'Remove')];
     else if (busy) side = [el('a', { href: '#sessions' }, pill(`Reviewing · ${ago(busy.createdAt).replace(' ago', '')}`, 'blue', `Last activity ${ago(busy.updatedAt)}`)),
@@ -619,6 +644,8 @@ document.addEventListener('click', async e => {
   const params = ds.cmd === 'review.run' || ds.cmd === 'review.unqueue' ? { pr: ds.pr }
     : ds.cmd === 'session.permission' ? { id: ds.id, requestId: ds.req, allow: ds.allow === '1' }
     : ds.cmd === 'ticket.launch' ? { ticket: ds.ticket, resume: ds.resume === '1' }
+    : ds.cmd === 'ticket.close' ? { ticket: ds.ticket }
+    : ds.cmd === 'relay.launch' ? {}
     : ds.cmd === 'session.send' ? { id: ds.id, text: drafts.get(ds.id) || '' }
     : ds.cmd.startsWith('stop.') ? {}
     : { id: ds.id };
@@ -630,6 +657,8 @@ document.addEventListener('click', async e => {
       : ds.cmd === 'review.unqueue' ? `${ds.pr} removed from the queue.`
       : ds.cmd === 'review.cancel' ? `Review cancelled. Review lock ${r?.lock || 'none'}.`
       : ds.cmd === 'ticket.launch' ? `Terminal window opened: ${r.prompt}`
+      : ds.cmd === 'ticket.close' ? `${ds.ticket} closed: marked done, VM lease released.`
+      : ds.cmd === 'relay.launch' ? 'Terminal window opened: /ci-relay'
       : ds.cmd === 'session.send' ? 'Sent.' : 'Done.');
     if (ds.cmd === 'session.send') drafts.delete(ds.id);
     if (r?.session) openLogs.add(r.session);

@@ -336,3 +336,10 @@ table.stages tr.fail td { background: rgba(239, 68, 68, .08); }
 .feed .prompt { background: rgba(99, 102, 241, .08); }
 .feed .side { opacity: .75; }
 .sub-tag { margin-left: 6px; font-size: 10px; font-weight: 500; padding: 1px 5px; border-radius: 5px; background: var(--line); color: var(--muted); }
+.card .actions { display: inline-flex; gap: 6px; align-items: center; }
+.card .next { font-size: 12px; padding: 6px 8px; border-radius: 8px; background: rgba(245, 158, 11, .10); color: var(--text); }
+.card .next.done { background: rgba(16, 185, 129, .10); }
+.card .next.bad { background: rgba(239, 68, 68, .10); }
+.card .foot { flex-wrap: nowrap; }
+.card .foot > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card .actions { flex: none; }

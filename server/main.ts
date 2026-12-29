@@ -149,7 +149,8 @@ const server = http.createServer(async (req, res) => {
       let b: any;
       try { b = JSON.parse(body); } catch { return json(res, 400, { error: 'bad JSON' }); }
       try {
-        const r = await runCommand({ cfg, host, dataDir: DATA, requests: () => state.requests?.items ?? [], script },
+        const r = await runCommand({ cfg, host, dataDir: DATA, requests: () => state.requests?.items ?? [], script,
+          agents: () => (state.agents as any)?.items ?? {} },
           String(b.id ?? ''), b.params ?? {}, b.confirmed === true);
         publish();
         return json(res, 200, r);
