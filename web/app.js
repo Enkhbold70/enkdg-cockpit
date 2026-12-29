@@ -222,9 +222,25 @@ function ticketCard(t, queue) {
     t.status === 'active' || running ? runLine(t) : null,
     t.audit?.last?.length ? el('div', { class: 'last', title: t.audit.last.join('\n') }, t.audit.last.at(-1)) : null,
     nextStep(t, q, running),
+    t.status === 'active' ? lineBuilds(t.ticket) : null,
     el('div', { class: 'foot' },
       el('span', {}, [`Updated ${ago(t.lastActivity || t.audit?.updated || t.updated)}`, t.idleHours != null && `idle ${t.idleHours} h`].filter(Boolean).join(' · ')),
       el('span', { class: 'actions' }, cardActions(t, q, running))));
+}
+// Package builds on the lines the ticket's PRs merged into (Jenkins statuses on the merge commits).
+const LB_STATE = { SUCCESS: ['green', 'passed'], FAILURE: ['red', 'failed'], ERROR: ['red', 'error'], PENDING: ['blue', 'running'] };
+function lineBuilds(key, full) {
+  const prs = (S.lines?.items?.[key] || []).filter(p => /^Release\//.test(p.base) || full);
+  if (!prs.length) return null;
+  return el('div', { class: 'lines' }, full ? null : el('span', { class: 'muted small' }, 'Line builds'),
+    prs.map(p => {
+      const b = p.builds.find(x => /installers/i.test(x.context)) || p.builds[0];
+      const [cls, word] = b ? LB_STATE[b.state] || ['', b.state.toLowerCase()] : ['', 'no build yet'];
+      return el('span', { class: 'lb', title: [p.pr, `merged ${fmt(p.mergedAt)}`, b?.description, b && `reported ${fmt(b.at)}`].filter(Boolean).join('\n') },
+        el('span', { class: 'branch' }, p.base.replace(/^Release\//, 'R/')),
+        b?.url ? el('a', { href: b.url }, pill(`#${b.number ?? '?'} ${word}`, cls)) : pill(word, cls),
+        full ? el('span', { class: 'muted small' }, ` ${p.pr} · merged ${fmt(p.mergedAt)}${b?.description ? ` · ${b.description}` : ''}`) : null);
+    }));
 }
 // What the ticket waits for, in words, for the CI states the queue reports.
 function nextStep(t, q, running) {
@@ -1012,7 +1028,11 @@ function renderDrawer() {
   } else if (drawer.tab === 'audit') fill('drawer-body', d.audit
     ? [el('div', { class: 'muted small mono' }, d.audit.file, ` · updated ${ago(d.audit.updated)}`), el('pre', { class: 'log' }, d.audit.lines.join('\n'))]
     : empty('No audit file yet.'));
-  else fill('drawer-body', d.ci ? ciTab(d.ci) : empty('Not in the CI queue.'));
+  else {
+    const lb = lineBuilds(drawer.key, true);
+    fill('drawer-body', lb ? [el('h4', {}, 'Line builds (merged PRs)'), lb] : null,
+      el('h4', {}, 'CI queue entry'), d.ci ? ciTab(d.ci) : empty('Not in the CI queue.'));
+  }
 }
 
 // The state stream refreshes the header (running, stage); the body follows its own 5 s fetch.

@@ -1,4 +1,4 @@
-import { queueTimes } from '../server/readers.ts';
+import { queueTimes, ticketOfPr } from '../server/readers.ts';
 // Readers against a temporary state folder; never touches the real .claude state.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -151,4 +151,10 @@ test('CI queue times: waited, built, handed off; an open entry counts up to now'
     ['2026-01-01T10:05:00Z', '2026-01-01T11:20:00Z', 5, 60, 15, 80]);
   const open = queueTimes({ ticket: 'RPI-2', status: 'WAITING', enqueuedAt: '2026-01-01T10:00:00Z' }, '2026-01-01T10:30:00Z');
   assert.deepEqual([open.waitMin, open.buildMin, open.done, open.totalMin], [30, undefined, undefined, 30]);
+});
+
+test('a merged PR belongs to the ticket named by its branch, else its title', () => {
+  assert.equal(ticketOfPr('RPI-12: fix', 'RPI-999-2.5.7'), 'RPI-999');
+  assert.equal(ticketOfPr('rpi-12: fix', 'feature/x'), 'RPI-12');
+  assert.equal(ticketOfPr('Fix thing', 'main'), undefined);
 });

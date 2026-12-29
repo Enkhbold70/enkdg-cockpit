@@ -391,6 +391,41 @@ export async function readReviewRequests(cfg: Config): Promise<Section<ReviewReq
   }
 }
 
+// ---------------------------------------------------------------- line builds of merged ticket PRs
+// After a ticket PR merges, the package build runs on its line (Release/*), not the ticket branch, so the
+// CI queue loses it. Jenkins posts each build as a commit status on the merge commit; read those.
+export interface LineBuild { context: string; state: string; url?: string; number?: number; description?: string; at: string }
+export interface MergedPr { pr: string; base: string; mergedAt: string; sha: string; url: string; builds: LineBuild[] }
+
+const MERGED_QUERY = `query($q: String!) { search(query: $q, type: ISSUE, first: 50) { nodes { ... on PullRequest {
+  number title url headRefName baseRefName mergedAt repository { name }
+  mergeCommit { oid status { contexts { context state targetUrl description createdAt } } } } } } }`;
+
+export function ticketOfPr(title: string, head: string): string | undefined {
+  return (/^(RPI-\d+)\b/i.exec(head) ?? /^(RPI-\d+)\b/i.exec(title))?.[1].toUpperCase();
+}
+
+export async function readLineBuilds(cfg: Config, days = 14): Promise<Section<Record<string, MergedPr[]>>> {
+  try {
+    const since = new Date(Date.now() - days * 86400_000).toISOString().slice(0, 10);
+    const res = await gh(cfg, ['api', 'graphql', '-f', `query=${MERGED_QUERY}`, '-f', `q=is:pr is:merged author:@me merged:>=${since} archived:false`]);
+    const items: Record<string, MergedPr[]> = {};
+    for (const n of res.data?.search?.nodes ?? []) {
+      const key = n?.number && ticketOfPr(n.title ?? '', n.headRefName ?? '');
+      if (!key || !n.mergeCommit) continue;
+      const builds: LineBuild[] = (n.mergeCommit.status?.contexts ?? [])
+        .filter((c: any) => /^Jenkins\b/i.test(c.context))
+        .map((c: any) => ({ context: c.context, state: c.state, url: c.targetUrl ?? undefined, description: c.description ?? undefined,
+          at: c.createdAt, number: Number(/\/(\d+)\/?$/.exec(c.targetUrl ?? '')?.[1]) || undefined }));
+      (items[key] ??= []).push({ pr: `${n.repository.name}#${n.number}`, base: n.baseRefName, mergedAt: n.mergedAt, sha: n.mergeCommit.oid, url: n.url, builds });
+    }
+    for (const list of Object.values(items)) list.sort((a, b) => a.base.localeCompare(b.base));
+    return { at: now(), items };
+  } catch (e: any) {
+    return { at: now(), items: {}, error: e.message };
+  }
+}
+
 // ---------------------------------------------------------------- what needs me
 export interface NeedItem { level: 'red' | 'amber'; area: string; text: string; ticket?: string; url?: string }
 
