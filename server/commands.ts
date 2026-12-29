@@ -208,7 +208,29 @@ export const COMMANDS: Record<string, Command> = {
   'session.send': { confirm: false, run(ctx, p) { ctx.host.send(str(p, 'id'), str(p, 'text')); } },
   'session.permission': {
     confirm: false,
-    run(ctx, p) { ctx.host.answer(str(p, 'id'), str(p, 'requestId', /^[\w-]{1,100}$/), p.allow === true, typeof p.note === 'string' ? p.note.slice(0, 500) : ''); },
+    run(ctx, p) {
+      let answers: Record<string, string> | undefined;
+      if (p.answers != null) {
+        const a = p.answers as Record<string, unknown>;
+        if (typeof a !== 'object' || Array.isArray(a) || Object.keys(a).length > 8) throw new Error('Bad answers.');
+        answers = Object.fromEntries(Object.entries(a).map(([q, v]) => {
+          if (typeof v !== 'string' || !v.trim()) throw new Error('Every question needs an answer.');
+          return [q.slice(0, 500), v.slice(0, 2000)];
+        }));
+      }
+      ctx.host.answer(str(p, 'id'), str(p, 'requestId', /^[\w-]{1,100}$/), p.allow === true, typeof p.note === 'string' ? p.note.slice(0, 500) : '', answers);
+    },
+  },
+  // `/pr-status fix` as typed: it works my PRs whose move is mine, one at a time, and asks before every
+  // commit, push, comment or ready. Its questions are answered in the cockpit, by the user.
+  'pr.fix': {
+    confirm: true,
+    run(ctx) {
+      notStopped(ctx);
+      const m = model(ctx, 'pr-fix');
+      const s = ctx.host.start({ kind: 'pr-fix', title: 'pr-status fix', subject: 'pr-fix', cwd: ctx.cfg.devRoot, model: m.model, effort: m.effort, prompt: '/pr-status fix' });
+      return { session: s.id };
+    },
   },
   'session.stop': { confirm: true, run(ctx, p) { ctx.host.stop(str(p, 'id')); } },
   'session.remove': { confirm: false, run(ctx, p) { ctx.host.remove(str(p, 'id')); } },

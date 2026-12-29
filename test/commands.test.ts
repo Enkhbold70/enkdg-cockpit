@@ -186,3 +186,16 @@ test('unknown commands are rejected', async () => {
   const { c } = ctx();
   await assert.rejects(runCommand(c, 'shell.exec', {}, true), /Unknown command/);
 });
+
+test('pr.fix hosts /pr-status fix; question answers are checked before they reach the session', async () => {
+  const { c, started } = ctx();
+  await assert.rejects(runCommand(c, 'pr.fix', {}, false), /confirmation/);
+  await runCommand(c, 'pr.fix', {}, true);
+  assert.equal(started[0].prompt, '/pr-status fix');
+  assert.equal(started[0].kind, 'pr-fix');
+  const got: any[] = [];
+  c.host.answer = (...a: any[]) => got.push(a);
+  await assert.rejects(runCommand(c, 'session.permission', { id: 'S1', requestId: 'r1', allow: true, answers: { 'Post it?': ' ' } }, false), /needs an answer/);
+  await runCommand(c, 'session.permission', { id: 'S1', requestId: 'r1', allow: true, answers: { 'Post it?': 'Yes' } }, false);
+  assert.deepEqual(got[0], ['S1', 'r1', true, '', { 'Post it?': 'Yes' }]);
+});

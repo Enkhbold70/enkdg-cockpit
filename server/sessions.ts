@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export type SessionKind = 'ticket' | 'ticket-dry' | 'ticket-resume' | 'ticket-close' | 'free' | 'review';
+export type SessionKind = 'ticket' | 'ticket-dry' | 'ticket-resume' | 'ticket-close' | 'pr-fix' | 'free' | 'review';
 export type SessionStatus = 'working' | 'waiting' | 'permission' | 'stopped' | 'failed';
 
 export interface PendingPermission { requestId: string; tool: string; input: unknown; at: string }
@@ -84,15 +84,21 @@ export class SessionHost extends EventEmitter {
   }
 
   /** The user's answer to a permission prompt; the host never answers one by itself. */
-  answer(id: string, requestId: string, allow: boolean, note = '') {
+  answer(id: string, requestId: string, allow: boolean, note = '', answers?: Record<string, string>) {
     const s = this.get(id);
     const p = this.live.get(id);
     if (!s.pending || s.pending.requestId !== requestId || !p) throw new Error('That permission request is no longer open.');
+    // A question (AskUserQuestion) is answered by allowing it with the user's choices added to its input.
+    const isQuestion = s.pending.tool === 'AskUserQuestion';
+    if (isQuestion && allow && !answers) throw new Error('Pick an answer first.');
+    const input = isQuestion && answers ? { ...(s.pending.input as object), answers } : s.pending.input;
     const response = allow
-      ? { behavior: 'allow', updatedInput: s.pending.input }
+      ? { behavior: 'allow', updatedInput: input }
       : { behavior: 'deny', message: note || 'Denied by the user in the cockpit.' };
     p.stdin!.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } }) + '\n');
-    this.log(s, 'permission', `${allow ? 'Allowed' : 'Denied'}: ${s.pending.tool}${note ? ` (${note})` : ''}`);
+    this.log(s, 'permission', isQuestion && answers
+      ? `Answered: ${Object.entries(answers).map(([q, a]) => `${q} → ${a}`).join('; ')}`
+      : `${allow ? 'Allowed' : 'Denied'}: ${s.pending.tool}${note ? ` (${note})` : ''}`);
     this.set(s, { pending: null, status: 'working', message: 'Working' });
   }
 

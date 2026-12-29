@@ -508,6 +508,15 @@ function renderMine() {
   if (!sec) return fill('prs-list', skeleton(2));
   const list = (sec.items?.mine || []).filter(p => prMatch(p.PR, p.Title));
   const kids = [errLine(sec)];
+  // /pr-status fix works the PRs whose move is mine, one at a time, asking before anything goes out.
+  const onMe = (sec.items?.mine || []).filter(p => p.WaitingOn === 'me');
+  const fixing = (S.sessions || []).find(s => s.kind === 'pr-fix' && s.live);
+  if (onMe.length || fixing) kids.push(el('div', { class: 'toolbar' },
+    el('span', {}, el('b', {}, plural(onMe.length, 'PR')), ' wait on you: ', onMe.map(p => p.PR).join(', ')),
+    fixing ? el('a', { href: '#sessions', 'data-log': fixing.id, 'data-goto': 'sessions' },
+      pill(fixing.status === 'permission' ? 'pr-status fix · asks you' : fixing.status === 'waiting' ? 'pr-status fix · waiting for you' : 'pr-status fix · working', fixing.status === 'working' ? 'blue' : 'amber'))
+      : el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'pr.fix',
+        'data-confirm': 'Run /pr-status fix under Sessions?\n\nIt takes your PRs whose next move is yours, one at a time: reads the reviewer notes, checks each against the code, prepares fixes or reply drafts locally, and asks you before every commit, push, PR comment or ready-for-review. You answer in the cockpit.' }, 'Work them (/pr-status fix)')));
   if (!list.length) kids.push(empty('No open pull requests.'));
   const row = p => {
     const ci = p.CI ? pill(p.CI, p.CI === 'green' ? 'green' : p.CI === 'red' ? 'red' : '') : null;
@@ -608,7 +617,7 @@ function renderSessions(d) {
         el('span', { class: 'muted small' }, [s.model?.replace(/^claude-/, ''), s.effort, s.costUsd ? `$${s.costUsd.toFixed(2)}` : '',
           `started ${ago(s.createdAt)}`, s.live && `last activity ${ago(s.updatedAt)}`].filter(Boolean).join(' · '))),
       s.live ? progress(s) : el('div', { class: 'small' }, s.message || ''),
-      p ? el('div', { class: 'perm' },
+      p?.tool === 'AskUserQuestion' ? questionBox(s, p) : p ? el('div', { class: 'perm' },
         el('div', {}, 'Asks to use ', el('b', {}, p.tool)),
         el('pre', {}, JSON.stringify(p.input, null, 2).slice(0, 3000)),
         el('div', { class: 'actions' },
@@ -715,12 +724,15 @@ document.addEventListener('click', async e => {
     if (log.dataset.goto) { openLogs.add(id); location.hash = log.dataset.goto; return render(); }
     openLogs.has(id) ? openLogs.delete(id) : openLogs.add(id); return render();
   }
+  const opt = e.target.closest('[data-choice]');
+  if (opt) return pickChoice(opt);
   const b = e.target.closest('[data-cmd]');
   if (!b) return;
   const ds = b.dataset;
   if (ds.confirm && !window.confirm(ds.confirm)) return;
   const params = ['review.run', 'review.unqueue', 'review.approve'].includes(ds.cmd) ? { pr: ds.pr }
-    : ds.cmd === 'session.permission' ? { id: ds.id, requestId: ds.req, allow: ds.allow === '1' }
+    : ds.cmd === 'session.permission' ? { id: ds.id, requestId: ds.req, allow: ds.allow === '1', answers: ds.answer ? choices.get(ds.req) : undefined }
+    : ds.cmd === 'pr.fix' ? {}
     : ds.cmd === 'ticket.launch' ? { ticket: ds.ticket, resume: ds.resume === '1' }
     : ds.cmd === 'ticket.close' ? { ticket: ds.ticket }
     : ds.cmd === 'relay.launch' ? {}
@@ -733,6 +745,8 @@ document.addEventListener('click', async e => {
     const r = await busy(b, () => command(ds.cmd, params, !!ds.confirm));
     toast(ds.cmd === 'review.run' ? (r.queued ? `Another review is running: ${ds.pr} is queued (#${r.position}).` : `Review of ${ds.pr} started.`)
       : ds.cmd === 'review.approve' ? `Approving ${ds.pr}: follow it under Sessions.`
+      : ds.cmd === 'pr.fix' ? '/pr-status fix started under Sessions; it asks you before anything goes out.'
+      : ds.cmd === 'session.permission' && ds.answer ? 'Answer sent.'
       : ds.cmd === 'review.unqueue' ? `${ds.pr} removed from the queue.`
       : ds.cmd === 'review.cancel' ? `Review cancelled. Review lock ${r?.lock || 'none'}.`
       : ds.cmd === 'ticket.launch' ? `Terminal window opened: ${r.prompt}`
@@ -830,6 +844,52 @@ document.addEventListener('input', e => { const id = e.target.dataset?.draft; if
 document.addEventListener('keydown', e => {
   const id = e.target.dataset?.draft;
   if (id && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.target.parentElement.querySelector('[data-cmd="session.send"]')?.click(); }
+});
+// A session's question (AskUserQuestion): pick an option per question, or write your own, then send.
+const choices = new Map(); // requestId -> { question: answer }
+function questionBox(s, p) {
+  const picked = choices.get(p.requestId) || {};
+  const qs = Array.isArray(p.input?.questions) ? p.input.questions : [];
+  const ready = qs.length && qs.every(q => (picked[q.question] || '').trim());
+  return el('div', { class: 'perm question' },
+    qs.map((q, qi) => el('div', { class: 'q' },
+      el('div', {}, q.header ? pill(q.header, 'brand') : null, ' ', el('b', {}, q.question)),
+      el('div', { class: 'opts' }, (q.options || []).map(o => {
+        const on = (picked[q.question] || '').split(', ').includes(o.label);
+        return el('button', { type: 'button', class: `opt${on ? ' on' : ''}`, 'data-choice': o.label, 'data-req': p.requestId, 'data-q': String(qi), 'data-multi': q.multiSelect ? '1' : '' },
+          el('b', {}, o.label), o.description ? el('span', { class: 'muted small' }, o.description) : null);
+      })),
+      el('input', { type: 'text', class: 'other', placeholder: 'Or write your own answer', 'data-other': p.requestId, 'data-q': String(qi),
+        value: (q.options || []).some(o => (picked[q.question] || '').split(', ').includes(o.label)) ? '' : picked[q.question] || '' }))),
+    el('div', { class: 'actions' },
+      el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'session.permission', 'data-id': s.id, 'data-req': p.requestId, 'data-allow': '1', 'data-answer': '1', disabled: !ready }, 'Send answer'),
+      el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'session.permission', 'data-id': s.id, 'data-req': p.requestId, 'data-allow': '0' }, 'Decline')));
+}
+function pickChoice(b) {
+  const s = (S.sessions || []).find(x => x.pending?.requestId === b.dataset.req);
+  const q = s?.pending?.input?.questions?.[Number(b.dataset.q)];
+  if (!q) return;
+  const cur = { ...(choices.get(b.dataset.req) || {}) };
+  if (b.dataset.multi) {
+    const set = new Set((cur[q.question] || '').split(', ').filter(Boolean));
+    set.has(b.dataset.choice) ? set.delete(b.dataset.choice) : set.add(b.dataset.choice);
+    cur[q.question] = [...set].join(', ');
+  } else cur[q.question] = b.dataset.choice;
+  choices.set(b.dataset.req, cur);
+  render();
+}
+document.addEventListener('input', e => {
+  const t = e.target.closest?.('[data-other]');
+  if (!t) return;
+  const s = (S.sessions || []).find(x => x.pending?.requestId === t.dataset.other);
+  const q = s?.pending?.input?.questions?.[Number(t.dataset.q)];
+  if (!q) return;
+  const cur = { ...(choices.get(t.dataset.other) || {}) };
+  cur[q.question] = t.value;
+  choices.set(t.dataset.other, cur);
+  const send = t.closest('.question')?.querySelector('[data-answer]');
+  const qs = s.pending.input.questions;
+  if (send) send.disabled = !qs.every(x => (cur[x.question] || '').trim());
 });
 function composer(s) {
   if (s.oneShot || s.status === 'permission') return null;
@@ -1052,7 +1112,7 @@ function progressTab(d) {
     el('div', { class: 'muted small' }, `Run ${cur.id || ''} · ${cur.mode || 'start'} · started ${fmt(cur.started)} · ${mins(cur.started)} elapsed · ${total} min in closed stages`),
     table(cur),
     old.length ? el('details', { class: 'fold' }, el('summary', {}, icon('chevron'), `${old.length} earlier run${old.length > 1 ? 's' : ''}`),
-      old.map(r => [el('div', { class: 'muted small' }, `Run ${r.id || ''} · ${r.mode || 'start'} · ${fmt(r.started)}`), table(r)])) : null,
+      ...old.flatMap(r => [el('div', { class: 'muted small' }, `Run ${r.id || ''} · ${r.mode || 'start'} · ${fmt(r.started)}`), table(r)])) : null,
   ];
 }
 

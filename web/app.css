@@ -354,3 +354,11 @@ table.stages tr.fail td { background: rgba(239, 68, 68, .08); }
 table.kvt th { width: 140px; text-align: left; color: var(--muted); font-weight: 500; vertical-align: top; }
 #drawer-body h4 { margin: 14px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
 #drawer-body h4:first-child { margin-top: 0; }
+/* A session's question: options as buttons, your own answer below. */
+.question .q { display: grid; gap: 6px; margin-bottom: 10px; }
+.question .opts { display: flex; flex-wrap: wrap; gap: 6px; }
+.question .opt { display: grid; gap: 2px; text-align: left; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); cursor: pointer; max-width: 360px; }
+.question .opt.on { border-color: var(--brand); box-shadow: 0 0 0 2px var(--brand-soft, rgba(99, 102, 241, .25)); }
+.question .other { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+.toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; margin-bottom: 8px; border-radius: 10px; background: rgba(245, 158, 11, .08); }
+.perm.question { background: rgba(59, 130, 246, .08); }
