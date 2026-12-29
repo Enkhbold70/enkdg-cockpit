@@ -89,6 +89,32 @@ test('VMs merge inventory, lease holder and manifest; a leftover .busy file is n
   assert.deepEqual(vms.map(v => v.assigned), [[], [], ['RPI-8']]);
 });
 
+test('review queue reads verdicts, held, approvals and recent runs; a missing state is an error', () => {
+  const { cfg, write } = fixture();
+  assert.match(R.readReviewQueue(cfg).error ?? '', /missing/);
+  const dir = path.join(cfg.ticketLogs, 'scratchpad', 'review-queue');
+  fs.mkdirSync(dir, { recursive: true });
+  write(path.join(dir, 'state.json'), {
+    reviewed: { 'repo-a#1': { sha: 'abc', verdict: 'REQUEST_CHANGES', url: 'https://example.test/r/1' },
+                'repo-a#2': { sha: 'def', verdict: 'APPROVE', url: 'posted on user OK' } },
+    approvals: { 'repo-b#3': { sha: '1234567890' } }, held: { 'repo-c#4': 'frozen base' },
+  });
+  write(path.join(cfg.ticketLogs, 'review-queue.md'),
+    '# Log\n## 2026-12-28 run\n| PR | Verdict |\n| --- | --- |\n| repo-a#1 | Request changes |\n## 2026-12-29 run\n| PR | Author | Verdict |\n| --- | --- | --- |\n| repo-a#2 | x | Comment |\nNotes: fine.\n');
+  const r = R.readReviewQueue(cfg);
+  assert.equal(r.error, undefined);
+  assert.deepEqual(r.items.reviewed.map(x => [x.pr, x.verdict, x.url ?? x.note]),
+    [['repo-a#1', 'REQUEST_CHANGES', 'https://example.test/r/1'], ['repo-a#2', 'APPROVE', 'posted on user OK']]);
+  assert.deepEqual(r.items.approvals, [{ pr: 'repo-b#3', detail: '12345678' }]);
+  assert.deepEqual(r.items.held, [{ pr: 'repo-c#4', reason: 'frozen base' }]);
+  assert.deepEqual(r.items.runs.map(x => x.title), ['2026-12-29 run', '2026-12-28 run']);
+  assert.deepEqual(r.items.runs[0].rows, [{ PR: 'repo-a#2', Author: 'x', Verdict: 'Comment' }]);
+  assert.deepEqual(r.items.runs[0].notes, ['Notes: fine.']);
+  const needs = R.needsMe({ stop: { set: false, file: '' }, queue: { at: '', items: [] }, relay: { alive: true } as any,
+    tickets: { at: '', items: [] }, reviews: r, cfg });
+  assert.equal(needs.filter(n => n.area === 'Review').length, 2);
+});
+
 test('CSV parser handles quotes, commas and doubled quotes', () => {
   const rows = parseCsv('"a","b,c","d ""e"""\r\n"1","2","3"\r\n');
   assert.deepEqual(rows, [['a', 'b,c', 'd "e"'], ['1', '2', '3']]);

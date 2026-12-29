@@ -118,8 +118,9 @@ export function readVms(cfg: Config): Section<VmView[]> {
 // ---------------------------------------------------------------- scheduled tasks
 export interface TaskView { name: string; status: string; lastRun: string; lastResult: string; nextRun: string; ok: boolean; error?: string }
 
-// 0 = success, 0x41301 = running, 0x41303 = has not run yet, 0xC000013A = console window closed by the user.
-const OK_RESULTS = new Set(['0', '267009', '267011', '-1073741510']);
+// 0 = success, 0x41301 = running, 0x41303 = has not run yet, 0xC000013A = console window closed by the user,
+// 0x80070420 = trigger skipped because the previous run was still going.
+const OK_RESULTS = new Set(['0', '267009', '267011', '-1073741510', '-2147020576']);
 
 export async function readSchedules(cfg: Config): Promise<Section<TaskView[]>> {
   const items = await Promise.all(cfg.scheduledTasks.map(async (tn): Promise<TaskView> => {
@@ -172,16 +173,78 @@ export async function readPrs(cfg: Config): Promise<Section<Record<string, any>>
   }
 }
 
+// ---------------------------------------------------------------- /review-queue results
+export interface ReviewRun { title: string; rows: Record<string, string>[]; notes: string[] }
+export interface ReviewQueueView {
+  reviewed: { pr: string; verdict: string; sha?: string; url?: string; note?: string }[];
+  approvals: { pr: string; detail: string }[];
+  held: { pr: string; reason: string }[];
+  runs: ReviewRun[];
+  lastRun?: { file: string; at: string; bytes: number };
+}
+
+function parseReviewLog(text: string, keep: number): ReviewRun[] {
+  const sections = text.split(/^## /m).slice(1).slice(-keep);
+  return sections.reverse().map(s => {
+    const lines = s.split(/\r?\n/);
+    const run: ReviewRun = { title: lines[0].trim(), rows: [], notes: [] };
+    let head: string[] | null = null;
+    for (const l of lines.slice(1)) {
+      if (/^\s*\|/.test(l)) {
+        const cells = l.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+        if (cells.every(c => /^:?-+:?$/.test(c))) continue;
+        if (!head) { head = cells; continue; }
+        run.rows.push(Object.fromEntries(head.map((h, i) => [h, cells[i] ?? ''])));
+      } else if (l.trim()) { head = null; run.notes.push(l.trim()); }
+    }
+    return run;
+  });
+}
+
+export function readReviewQueue(cfg: Config): Section<ReviewQueueView> {
+  const dir = path.join(cfg.ticketLogs, 'scratchpad', 'review-queue');
+  const st = readJson<{ reviewed?: Record<string, any>; approvals?: Record<string, any>; held?: Record<string, any> }>(path.join(dir, 'state.json'));
+  const items: ReviewQueueView = { reviewed: [], approvals: [], held: [], runs: [] };
+  const errors: string[] = [];
+  if (st.error) errors.push(`review state: ${st.error}`);
+  else if (st.missing) errors.push(`missing ${path.join(dir, 'state.json')}`);
+  const v = st.value ?? {};
+  for (const [pr, x] of Object.entries(v.reviewed ?? {})) {
+    const url = typeof x?.url === 'string' && /^https:\/\//.test(x.url) ? x.url : undefined;
+    items.reviewed.push({ pr, verdict: String(x?.verdict ?? 'UNKNOWN'), sha: x?.sha, url, note: url ? undefined : x?.url });
+  }
+  for (const [pr, x] of Object.entries(v.approvals ?? {})) {
+    items.approvals.push({ pr, detail: typeof x === 'string' ? x : [x?.sha?.slice(0, 8), x?.reason ?? x?.note].filter(Boolean).join(' · ') });
+  }
+  for (const [pr, x] of Object.entries(v.held ?? {})) items.held.push({ pr, reason: typeof x === 'string' ? x : JSON.stringify(x) });
+
+  const log = path.join(cfg.ticketLogs, 'review-queue.md');
+  try { items.runs = parseReviewLog(fs.readFileSync(log, 'utf8'), 6); }
+  catch (e: any) { errors.push(`review log: ${e.code === 'ENOENT' ? `missing ${log}` : e.message}`); }
+
+  const runs = path.join(cfg.ticketLogs, 'review-queue-runs');
+  if (fs.existsSync(runs)) {
+    const f = fs.readdirSync(runs).filter(n => /^\d{4}-\d{2}-\d{2}_\d{4}\.log$/.test(n)).sort().pop();
+    if (f) { const s = fs.statSync(path.join(runs, f)); items.lastRun = { file: f, at: s.mtime.toISOString(), bytes: s.size }; }
+  }
+  return { at: now(), items, error: errors.join('; ') || undefined };
+}
+
 // ---------------------------------------------------------------- what needs me
 export interface NeedItem { level: 'red' | 'amber'; area: string; text: string; ticket?: string; url?: string }
 
 export function needsMe(s: {
   stop: ReturnType<typeof readStop>; queue: Section<QueueEntry[]>; relay: ReturnType<typeof readRelay>;
-  tickets: Section<TicketView[]>; schedules?: Section<TaskView[]>; prs?: Section<Record<string, any>>; cfg: Config;
+  tickets: Section<TicketView[]>; schedules?: Section<TaskView[]>; prs?: Section<Record<string, any>>;
+  reviews?: Section<ReviewQueueView>; cfg: Config;
 }): NeedItem[] {
   const out: NeedItem[] = [];
   if (s.stop.set) out.push({ level: 'red', area: 'STOP', text: 'bugfix-agent.STOP is set: all agent work is halted.' });
-  for (const sec of [s.queue, s.tickets, s.schedules, s.prs]) {
+  for (const a of s.reviews?.items.approvals ?? []) {
+    out.push({ level: 'amber', area: 'Review', text: `${a.pr}: approval queued, waiting for your OK (/review-queue approve)` });
+  }
+  for (const h of s.reviews?.items.held ?? []) out.push({ level: 'amber', area: 'Review', text: `${h.pr} held: ${h.reason}` });
+  for (const sec of [s.queue, s.tickets, s.schedules, s.prs, s.reviews]) {
     if (sec?.error) out.push({ level: 'amber', area: 'Reader', text: sec.error });
   }
   for (const e of s.queue.items.filter(x => x.actionable)) {

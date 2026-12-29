@@ -26,6 +26,7 @@ function refreshFiles() {
   state.relay = R.readRelay(cfg);
   state.tickets = R.readTickets(cfg);
   state.vms = R.readVms(cfg);
+  state.reviews = R.readReviewQueue(cfg);
 }
 async function refreshAsync(key: 'repos' | 'schedules' | 'prs') {
   if (busy.has(key)) return;

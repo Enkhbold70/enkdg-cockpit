@@ -81,6 +81,7 @@ function derive() {
     prsMine, prsMe: prsMine.filter(p => p.WaitingOn === 'me'),
     vms, vmsFree: vms.filter(v => !v.lease && !v.busy && !(v.assigned || []).length),
     needs: S.needs || [],
+    reviewWait: (S.reviews?.items?.approvals?.length || 0) + (S.reviews?.items?.held?.length || 0),
     schedBad: (S.schedules?.items || []).filter(t => !t.ok),
     reposDirty: (S.repos?.items || []).filter(r => r.dirty || r.error),
   };
@@ -94,6 +95,7 @@ function renderNav(d) {
     ['tickets', 'ticket', 'Tickets', d.active.length, ''],
     ['ci', 'ci', 'CI queue', d.queueOpen.length, d.queueWaiting.length ? 'warn' : ''],
     ['prs', 'pr', 'Pull requests', d.prsMine.length, d.prsMe.length ? 'warn' : ''],
+    ['reviews', 'check', 'Code review', d.reviewWait || '', d.reviewWait ? 'warn' : ''],
     ['schedules', 'clock', 'Schedules', d.schedBad.length || '', d.schedBad.length ? 'warn' : ''],
     ['vms', 'server', 'Lab VMs', `${d.vmsFree.length}/${d.vms.length}`, ''],
     ['repos', 'folder', 'Repositories', d.reposDirty.length || '', d.reposDirty.length ? 'warn' : ''],
@@ -104,7 +106,7 @@ function renderNav(d) {
 }
 
 // ---------------------------------------------------------------- views (one screen per nav entry)
-const VIEWS = { overview: '', tickets: 'Tickets', ci: 'CI queue', prs: 'Pull requests', schedules: 'Schedules', vms: 'Lab VMs', repos: 'Repositories' };
+const VIEWS = { overview: '', tickets: 'Tickets', ci: 'CI queue', prs: 'Pull requests', reviews: 'Code review', schedules: 'Schedules', vms: 'Lab VMs', repos: 'Repositories' };
 const view = () => { const v = location.hash.slice(1); return v in VIEWS ? v : 'overview'; };
 function showView() {
   const v = view();
@@ -237,6 +239,70 @@ function renderPrs(d) {
   fill('prs-list', kids);
 }
 
+const VERDICT = { REQUEST_CHANGES: ['Request changes', 'red'], COMMENT: ['Comment', 'blue'], APPROVE: ['Approved', 'green'] };
+// PR links come from the PR data or the review URL; the org name is never written into the cockpit.
+function prUrl(pr) {
+  for (const list of Object.values(S.prs?.items || {})) if (Array.isArray(list)) { const p = list.find(x => x.PR === pr); if (p?.Url) return p.Url; }
+  const r = (S.reviews?.items?.reviewed || []).find(x => x.pr === pr && x.url);
+  return r ? r.url.replace(/#.*$/, '') : null;
+}
+const prLink = (pr, url) => { const u = url || prUrl(pr); return u ? el('a', { href: u }, pr) : el('span', {}, pr); };
+
+function renderReviews(d) {
+  const sec = S.reviews;
+  if (!sec) return fill('reviews-list', skeleton(3));
+  const r = sec.items, kids = [errLine(sec)];
+  const task = (S.schedules?.items || []).find(t => /Review Queue$/i.test(t.name));
+  kids.push(el('div', { class: 'muted small' }, [
+    r.lastRun && `Last scheduled run ${ago(r.lastRun.at)}${r.lastRun.bytes ? '' : ' (nothing to review)'}`,
+    task && `task ${task.status || 'unknown'}, result ${task.lastResult || 'n/a'}`,
+    task?.nextRun && task.nextRun !== 'N/A' && `next ${fmt(task.nextRun)}`].filter(Boolean).join(' · ')));
+
+  kids.push(el('div', { class: 'sub-head' }, 'Waiting for your OK', pill(String(r.approvals.length), r.approvals.length ? 'amber' : '')));
+  kids.push(r.approvals.length
+    ? [r.approvals.map(a => el('div', { class: 'item' }, dot('amber'),
+        el('div', { class: 'main-col' }, el('div', { class: 'title' }, prLink(a.pr)), el('div', { class: 'sub' }, a.detail || 'approval queued'))
+      )), el('div', { class: 'muted small' }, 'Post them with /review-queue approve.')]
+    : empty('No approvals queued.'));
+
+  if (r.held.length) {
+    kids.push(el('div', { class: 'sub-head' }, 'Held', pill(String(r.held.length), 'amber')));
+    kids.push(r.held.map(h => el('div', { class: 'item' }, dot('amber'),
+      el('div', { class: 'main-col' }, el('div', { class: 'title' }, prLink(h.pr)), el('div', { class: 'sub' }, h.reason)))));
+  }
+
+  const seen = new Set(r.reviewed.map(x => x.pr));
+  const pending = (S.prs?.items?.reviewQueue || []).filter(p => !seen.has(p.PR));
+  if (S.prs) {
+    kids.push(el('div', { class: 'sub-head' }, 'Requested, no review yet', pill(String(pending.length))));
+    kids.push(pending.length ? pending.map(p => el('div', { class: 'item' }, dot(p.Stale ? 'amber' : ''),
+      el('div', { class: 'main-col' }, el('div', { class: 'title', title: p.Title || '' }, prLink(p.PR, p.Url), ' ', p.Title || ''),
+        el('div', { class: 'sub' }, [p.Author, p.AgeDays != null && `${p.AgeDays} d old`, p.Stale && 'stale'].filter(Boolean).join(' · '))))) : empty('Every request has a review.'));
+  }
+
+  const reviewed = [...r.reviewed].reverse();
+  const rrow = x => {
+    const [label, cls] = VERDICT[x.verdict] || [x.verdict, ''];
+    return el('div', { class: 'item' }, dot(cls === 'red' ? 'red' : cls === 'green' ? 'green' : ''),
+      el('div', { class: 'main-col' }, el('div', { class: 'title' }, prLink(x.pr)),
+        el('div', { class: 'sub' }, [x.sha && `head ${x.sha.slice(0, 8)}`, x.note].filter(Boolean).join(' · '))),
+      el('div', { class: 'side-col' }, x.url ? el('a', { href: x.url, class: 'small' }, 'review') : null, pill(label, cls)));
+  };
+  kids.push(el('div', { class: 'sub-head' }, 'Reviewed', pill(String(reviewed.length))));
+  kids.push(reviewed.slice(0, 8).map(rrow));
+  if (reviewed.length > 8) kids.push(el('details', { class: 'fold' }, el('summary', {}, icon('chevron'), `${reviewed.length - 8} more`), el('div', { class: 'stack' }, reviewed.slice(8).map(rrow))));
+
+  if (r.runs.length) {
+    kids.push(el('div', { class: 'sub-head' }, 'Recent runs'));
+    kids.push(r.runs.map(run => el('details', { class: 'fold' },
+      el('summary', {}, icon('chevron'), run.title, run.rows.length ? ` · ${plural(run.rows.length, 'PR')}` : ''),
+      el('div', { class: 'stack' },
+        run.rows.map(row => el('div', { class: 'small' }, row.PR || '', ' — ', row.Verdict || '', row.Link && /^https:/.test(row.Link) ? [' ', el('a', { href: row.Link }, 'link')] : null)),
+        run.notes.map(n => el('div', { class: 'muted small' }, n))))));
+  }
+  fill('reviews-list', kids);
+}
+
 function renderSchedules() {
   const sec = S.schedules;
   if (!sec) return fill('schedules-list', skeleton(3));
@@ -286,7 +352,7 @@ function renderRepos() {
 function render() {
   if (!S) return;
   const d = derive();
-  for (const f of [renderNav, renderStatus, renderHeader, renderStats, renderNeeds, renderTickets, renderCi, renderPrs, renderSchedules, renderVms, renderRepos]) {
+  for (const f of [renderNav, renderStatus, renderHeader, renderStats, renderNeeds, renderTickets, renderCi, renderPrs, renderReviews, renderSchedules, renderVms, renderRepos]) {
     try { f(d); } catch (e) { console.error(f.name, e); }
   }
   document.title = d.needs.length ? `(${d.needs.length}) Dev Cockpit` : 'Dev Cockpit';
