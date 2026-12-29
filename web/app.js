@@ -260,15 +260,24 @@ const reviewedAtHead = r => { const m = myReview(r.pr); return !!m && !!r.head &
 const dismissed = r => r.myLast?.state === 'DISMISSED' && !reviewedAtHead(r);
 const reviewing = pr => (S.sessions || []).find(s => s.live && s.subject === `review:${pr}`);
 
+// Free-text filter over the PR tabs; every word must match the number, title or author.
+let prQuery = '';
+const prMatch = (...fields) => {
+  if (!prQuery) return true;
+  const hay = fields.filter(Boolean).join(' ').toLowerCase();
+  return prQuery.split(/\s+/).every(w => hay.includes(w));
+};
+
 function renderPrs(d) {
-  const tabs = [['review', 'To review', d.toReview.length], ['mine', 'Mine', d.prsMine.length],
+  const reviewedN = (S.requests?.items || []).filter(reviewedAtHead).length;
+  const tabs = [['review', 'To review', d.toReview.length], ['reviewed', 'Reviewed by me', reviewedN], ['mine', 'Mine', d.prsMine.length],
     ['history', 'Auto-review history', (S.reviews?.items?.reviewed || []).length]];
   fill('prs-tabs', tabs.map(([id, label, n]) =>
     el('button', { type: 'button', role: 'tab', class: `tab${prTab === id ? ' on' : ''}`, 'data-tab': id, 'aria-selected': String(prTab === id) },
       label, el('span', { class: 'n' }, String(n)))));
   if (prTab === 'mine') renderMine();
   else if (prTab === 'history') renderReviews(d);
-  else renderToReview();
+  else renderToReview(prTab === 'reviewed');
 }
 
 // Live progress of a running session: phase, step count, current action, elapsed time.
@@ -302,7 +311,7 @@ function prState(r) {
   return mine ? 'stale' : 'todo';
 }
 
-function renderToReview() {
+function renderToReview(showReviewed) {
   const sec = S.requests;
   if (!sec) return fill('prs-list', skeleton(3));
   const need = S.reviewApprovalsEnough || 2;
@@ -333,9 +342,10 @@ function renderToReview() {
         busy ? progress(busy) : null),
       el('div', { class: 'side-col' }, mine && atHead ? pill(vLabel, vCls) : null, side));
   };
-  const open = sec.items.filter(r => !r.enough && !reviewedAtHead(r));
-  const reviewed = sec.items.filter(r => reviewedAtHead(r));
-  const done = sec.items.filter(r => r.enough && !reviewedAtHead(r));
+  const items = sec.items.filter(r => prMatch(r.pr, r.title, r.author));
+  const open = items.filter(r => !r.enough && !reviewedAtHead(r));
+  const reviewed = items.filter(r => reviewedAtHead(r));
+  const done = items.filter(r => r.enough && !reviewedAtHead(r));
   const lastRun = pr => (S.sessions || []).find(s => s.subject === `review:${pr}` && !s.live);
   const finishedRow = r => {
     const m = myReview(r.pr), [label, cls] = VERDICT[m.verdict] || [m.verdict, ''], run = lastRun(r.pr);
@@ -347,15 +357,18 @@ function renderToReview() {
       el('div', { class: 'side-col' }, m.url ? el('a', { href: m.url, class: 'small' }, 'open') : null,
         run ? el('button', { type: 'button', class: 'ghost sm', 'data-log': run.id, 'data-goto': 'sessions' }, 'Log') : null, pill(label, cls)));
   };
+  if (showReviewed) return fill('prs-list', errLine(sec),
+    el('div', { class: 'muted small' }, 'PRs I reviewed at their current head commit. A new push moves a PR back to To review.'),
+    reviewed.length ? reviewed.map(finishedRow) : empty(prQuery ? 'No match.' : 'No finished reviews on the current heads.'),
+    el('div', { class: 'muted small' }, `As of ${ago(sec.at)}`));
   fill('prs-list', errLine(sec),
     el('div', { class: 'muted small legend' }, ['todo', 'reviewing', 'changes', 'comment', 'approved', 'failed'].map(k =>
       el('span', {}, el('span', { class: `dot ${PR_STATE[k][0].replace(' pulse', '')}` }), PR_STATE[k][1]))),
     el('div', { class: 'muted small' }, `Rule: ${need} developer approvals are enough; those PRs need no more review.`,
       S.reviewLock?.held ? ` Review lock: ${S.reviewLock.target || 'a scheduled run'} since ${fmt(S.reviewLock.since)}; new requests wait in the queue.` : ''),
     el('div', { class: 'sub-head' }, 'Needs a review', pill(String(open.length), open.length ? 'amber' : '')),
-    open.length ? open.map(row) : empty('Nothing to review.'),
-    el('div', { class: 'sub-head' }, 'Reviewed by me (current head)', pill(String(reviewed.length))),
-    reviewed.length ? reviewed.map(finishedRow) : empty('No finished reviews on the current heads.'),
+    open.length ? open.map(row) : empty(prQuery ? 'No match.' : 'Nothing to review.'),
+    reviewed.length ? el('div', { class: 'muted small' }, `${reviewed.length} reviewed by me at the current head: see the Reviewed by me tab.`) : null,
     done.length ? el('details', { class: 'fold' }, el('summary', {}, icon('chevron'), `${done.length} with enough approvals`),
       el('div', { class: 'stack' }, done.map(row))) : null,
     el('div', { class: 'muted small' }, `As of ${ago(sec.at)}`));
@@ -364,7 +377,7 @@ function renderToReview() {
 function renderMine() {
   const sec = S.prs;
   if (!sec) return fill('prs-list', skeleton(2));
-  const list = sec.items?.mine || [];
+  const list = (sec.items?.mine || []).filter(p => prMatch(p.PR, p.Title));
   const kids = [errLine(sec)];
   if (!list.length) kids.push(empty('No open pull requests.'));
   const row = p => {
@@ -536,6 +549,8 @@ async function command(id, params, confirmed) {
   if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
   return body;
 }
+$('prs-filter').addEventListener('input', e => { prQuery = e.target.value.trim().toLowerCase(); render(); });
+
 document.addEventListener('click', async e => {
   const tab = e.target.closest('[data-tab]');
   if (tab) { prTab = tab.dataset.tab; return render(); }

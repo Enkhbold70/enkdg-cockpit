@@ -271,3 +271,6 @@ button:active:not(:disabled) { transform: translateY(1px); }
 .toast.bad { border-color: var(--red); color: var(--text); }
 .toast.bad .i { color: var(--red); }
 @media (prefers-reduced-motion: reduce) { .toast, .form.flash, .spin { transition: none; animation: none; } }
+.tabs-row { display: flex; align-items: flex-end; gap: 12px; margin: 2px 0 12px; border-bottom: 1px solid var(--line); }
+.tabs-row .tabs { margin: 0; border-bottom: 0; flex: 1; }
+#prs-filter { width: 240px; margin-bottom: 6px; }
