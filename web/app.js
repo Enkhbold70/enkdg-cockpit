@@ -748,7 +748,9 @@ function renderVms(d) {
       owner ? el('div', { class: 'small' }, 'Leased to ', el('a', { href: '#tickets', class: 'key' }, owner),
         v.lease.since ? el('span', { class: 'muted' }, ` · since ${fmt(v.lease.since)}`) : null) : null,
       v.busy ? el('div', { class: 'small' }, `Lab operation in progress since ${fmt(v.busySince)}`) : null,
-      others.length ? el('div', { class: 'muted small' }, `Named in manifest: ${others.join(', ')}`) : null,
+      others.length ? el('div', { class: 'muted small', title: 'The lease file decides who holds the VM; these ticket manifests still name it.' },
+        owner ? `Also named in an old manifest (not a lease): ${others.map(k => { const t = (S.tickets?.items || []).find(x => x.ticket === k);
+          return t?.lastActivity ? `${k}, idle since ${fmt(t.lastActivity)}` : k; }).join('; ')}` : `Named in manifest: ${others.join(', ')}`) : null,
       el('div', { class: 'tags' },
         i.OracleDb ? el('span', { class: 'db ora' }, `Oracle ${i.OracleDb}`) : null,
         i.MySql ? el('span', { class: 'db my' }, `MySQL ${i.MySql}`) : null),
