@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { drainReviews, readPending, runCommand, ticketPrompt, type Ctx } from '../server/commands.ts';
+import { drainReviews, endClosedTickets, readPending, runCommand, ticketPrompt, type Ctx } from '../server/commands.ts';
 
 function ctx(requests: any[] = []) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'enkdg-cmd-'));
@@ -109,8 +109,8 @@ test('ticket.launch refuses a ticket whose own session is running', async () => 
   assert.equal(scripts.length, 0);
 });
 
-test('ticket.close opens /tickets finish only for a CI DONE ticket that is not running', async () => {
-  const { c, scripts, stateDir } = ctx();
+test('ticket.close hosts /tickets finish only for a CI DONE ticket that is not running', async () => {
+  const { c, started, stateDir } = ctx();
   const queue = (status: string) => fs.writeFileSync(path.join(stateDir, 'ci-queue.json'), JSON.stringify([{ ticket: 'RPI-9', status }]));
   queue('READY');
   await assert.rejects(runCommand(c, 'ticket.close', { ticket: 'RPI-9' }, true), /not CI DONE \(READY\)/);
@@ -119,12 +119,30 @@ test('ticket.close opens /tickets finish only for a CI DONE ticket that is not r
   await assert.rejects(runCommand(c, 'ticket.close', { ticket: 'RPI-9' }, true), /still running/);
   c.agents = () => ({});
   await runCommand(c, 'ticket.close', { ticket: 'RPI-9' }, true);
-  assert.match(scripts[0].file, /Open-ClaudeWindow\.ps1$/);
-  assert.deepEqual(scripts[0].args.slice(0, 4), ['-Title', 'close-RPI-9', '-Prompt', '/tickets finish RPI-9']);
-  await assert.rejects(runCommand(c, 'ticket.close', { ticket: 'RPI-9' }, true), /less than 2 minutes ago/);
+  assert.equal(started[0].kind, 'ticket-close');
+  assert.equal(started[0].prompt, '/tickets finish RPI-9');
+  assert.equal(started[0].permissionMode, undefined); // prompts come to the cockpit, as in a terminal
+  c.host.sessions = [{ id: 'S1', kind: 'ticket-close', ticket: 'RPI-9' }];
+  c.host.isLive = () => true;
+  await assert.rejects(runCommand(c, 'ticket.close', { ticket: 'RPI-9' }, true), /already closing here/);
   c.agents = () => ({ 'RPI-9': { pid: 8, kind: 'close' } });
   await assert.rejects(runCommand(c, 'ticket.close', { ticket: 'RPI-9' }, true), /already closing .*PID 8/);
-  assert.equal(scripts.length, 1);
+  assert.equal(started.length, 1);
+});
+
+test('a hosted close session ends once its turn is over and the manifest says done', () => {
+  const { c, stateDir } = ctx();
+  const stopped: string[] = [];
+  c.host.sessions = [{ id: 'S1', kind: 'ticket-close', ticket: 'RPI-9', status: 'waiting' }, { id: 'S2', kind: 'ticket-close', ticket: 'RPI-8', status: 'working' }];
+  c.host.isLive = () => true;
+  c.host.stop = (id: string) => stopped.push(id);
+  fs.mkdirSync(path.join(stateDir, 'tickets'));
+  fs.writeFileSync(path.join(stateDir, 'tickets', 'RPI-9.json'), JSON.stringify({ status: 'active' }));
+  fs.writeFileSync(path.join(stateDir, 'tickets', 'RPI-8.json'), JSON.stringify({ status: 'done' }));
+  assert.deepEqual(endClosedTickets(c), []);
+  fs.writeFileSync(path.join(stateDir, 'tickets', 'RPI-9.json'), JSON.stringify({ status: 'done' }));
+  assert.deepEqual(endClosedTickets(c), ['RPI-9']);
+  assert.deepEqual(stopped, ['S1']);
 });
 
 test('relay.launch refuses while a relay heartbeat is fresh, and opens one otherwise', async () => {

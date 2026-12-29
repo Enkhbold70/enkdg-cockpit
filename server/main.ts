@@ -9,7 +9,7 @@ import * as R from './readers.ts';
 import { SessionHost } from './sessions.ts';
 import { readSettings } from './settings.ts';
 import { ticketDetail } from './detail.ts';
-import { drainReviews, folders, readPending, reviewLock, runCommand } from './commands.ts';
+import { drainReviews, endClosedTickets, folders, readPending, reviewLock, runCommand } from './commands.ts';
 
 const cfg = loadConfig();
 const DATA = path.join(ROOT, 'data');
@@ -201,5 +201,7 @@ server.listen(PORT, '127.0.0.1', () => {
   setInterval(() => {
     try { if (drainReviews({ cfg, host, dataDir: DATA, requests: () => state.requests?.items ?? [] })) publish(); }
     catch (e: any) { console.error('review queue:', e.message); }
+    try { endClosedTickets({ cfg, host, dataDir: DATA }); }
+    catch (e: any) { console.error('close sessions:', e.message); }
   }, 20_000);
 });

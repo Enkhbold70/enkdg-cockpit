@@ -184,13 +184,23 @@ const agentOf = key => S.agents?.items?.[key];
 // Windows opened from here in the last 2 minutes that the process scan may not have seen yet.
 const openedWindows = new Map();
 const justOpened = name => Date.now() - (openedWindows.get(name) || 0) < 120_000;
-const closingOf = key => agentOf(key)?.kind === 'close' ? agentOf(key) : justOpened(`close-${key}`) ? { pid: null, started: new Date(openedWindows.get(`close-${key}`)).toISOString() } : null;
+// A close in progress: hosted here (answered under Sessions) or an older close-KEY terminal window.
+const closingOf = key => {
+  const s = (S.sessions || []).find(x => x.kind === 'ticket-close' && x.ticket === key && x.live);
+  if (s) return { hosted: s, started: s.createdAt };
+  return agentOf(key)?.kind === 'close' ? agentOf(key) : null;
+};
 const relayRunning = () => !!S.relay?.alive || !!S.agents?.relay || justOpened('ci-relay');
 function runLine(t) {
   const a = agentOf(t.ticket), st = t.stage, closing = closingOf(t.ticket);
   const stage = st ? `${st.name}${st.status === 'OPEN' ? '' : ` · ${st.status}`}${st.start && st.status === 'OPEN' ? ` · ${ago(st.start).replace(' ago', '')} in this stage` : ''}` : null;
+  if (closing?.hosted) {
+    const ask = ['waiting', 'permission'].includes(closing.hosted.status);
+    return el('div', { class: 'run on' }, el('span', { class: `dot amber${ask ? '' : ' pulse'}` }),
+      el('span', {}, el('b', {}, ask ? 'Closing · waiting for your answer' : 'Closing'), ` · ${closing.hosted.message || '/tickets finish'} · started ${ago(closing.started)}`));
+  }
   if (closing) return el('div', { class: 'run on' }, el('span', { class: 'dot amber pulse' }),
-    el('span', {}, el('b', {}, 'Closing'), ` · /tickets finish in its own window${closing.pid ? ` · PID ${closing.pid}` : ''} · opened ${ago(closing.started)}`));
+    el('span', {}, el('b', {}, 'Closing'), ` · /tickets finish in its own window · PID ${closing.pid} · opened ${ago(closing.started)}`));
   if (a) return el('div', { class: 'run on' }, el('span', { class: 'dot green pulse' }),
     el('span', {}, el('b', {}, 'Running'), ` · ${stage || 'starting'} · PID ${a.pid} · started ${ago(a.started)}`));
   if (S.agents && !S.agents.error) return el('div', { class: 'run' }, el('span', { class: 'dot' }),
@@ -218,7 +228,10 @@ function ticketCard(t, queue) {
 }
 // What the ticket waits for, in words, for the CI states the queue reports.
 function nextStep(t, q, running) {
-  if (closingOf(t.ticket)) return el('div', { class: 'next' }, 'Closing: answer the takeover question in its terminal window. The card leaves this list once Stop-Ticket marks it done.');
+  const closing = closingOf(t.ticket);
+  if (closing) return el('div', { class: 'next' }, closing.hosted
+    ? 'Closing: press Answer, read its question and reply in the box. The session ends by itself once Stop-Ticket marks the ticket done.'
+    : 'Closing: answer the takeover question in its terminal window. The card leaves this list once Stop-Ticket marks it done.');
   if (running || t.status !== 'active' || !q) return null;
   const relayLive = relayRunning();
   const text = q.status === 'DONE' ? 'Done: CI finished and the handoff is complete. Close the ticket.'
@@ -229,14 +242,16 @@ function nextStep(t, q, running) {
   return text ? el('div', { class: `next ${q.status === 'DONE' ? 'done' : q.status === 'FAILED' ? 'bad' : ''}` }, text) : null;
 }
 function cardActions(t, q, running) {
-  if (closingOf(t.ticket)) return pill('closing', 'amber', 'A /tickets finish window is open for this ticket.');
+  const closing = closingOf(t.ticket);
+  if (closing?.hosted) return el('button', { type: 'button', class: 'primary sm', 'data-log': closing.hosted.id, 'data-goto': 'sessions' }, 'Answer');
+  if (closing) return pill('closing', 'amber', 'A /tickets finish window is open for this ticket.');
   if (running) return pill('running', 'green', 'Its own session is working; Resume would start a second owner.');
   if (t.status !== 'active') return null;
   const btn = (cls, attrs, label) => el('button', { type: 'button', class: `${cls} sm`, ...attrs }, label);
   const resume = btn('ghost', { 'data-cmd': 'ticket.launch', 'data-ticket': t.ticket, 'data-resume': '1', title: 'Continue /ticket-work from where it stopped',
     'data-confirm': `Open a new terminal window running:\n\n/ticket-work ${t.ticket} --resume\n\nIt loads the ticket's notes and audit and continues from the first stage not yet proven, exactly as Start-Ticket.ps1 -Launch does.` }, 'Resume');
   if (q?.status === 'DONE') return [btn('primary', { 'data-cmd': 'ticket.close', 'data-ticket': t.ticket,
-    'data-confirm': `Close ${t.ticket}?\n\nOpens a new terminal window running /tickets finish ${t.ticket}. Its finished session still owns the ticket, so that session asks for your yes to take it over, then runs Stop-Ticket: the ticket is marked done and its VM lease released. Worktrees, branches, the PR and Jira are not touched.` }, 'Close')];
+    'data-confirm': `Close ${t.ticket}?\n\nRuns /tickets finish ${t.ticket} here, under Sessions (no terminal window). Its finished session still owns the ticket, so it asks for your yes to take it over; you answer in its reply box. Then it runs Stop-Ticket: the ticket is marked done and its VM lease released, and the session ends by itself. Worktrees, branches, the PR and Jira are not touched.` }, 'Close')];
   if (q?.status === 'READY' && !relayRunning()) return [btn('primary', { 'data-cmd': 'relay.launch',
     'data-confirm': 'Open a new terminal window running /ci-relay?\n\nIt finishes every ticket handed to the CI queue (build note, development result, Pending QA). Only one relay may be live; the cockpit refuses if one is.' }, 'Run /ci-relay'), resume];
   return [resume];
@@ -666,12 +681,12 @@ document.addEventListener('click', async e => {
       : ds.cmd === 'review.unqueue' ? `${ds.pr} removed from the queue.`
       : ds.cmd === 'review.cancel' ? `Review cancelled. Review lock ${r?.lock || 'none'}.`
       : ds.cmd === 'ticket.launch' ? `Terminal window opened: ${r.prompt}`
-      : ds.cmd === 'ticket.close' ? `Terminal window opened: ${r.prompt}. Answer its takeover question there.`
+      : ds.cmd === 'ticket.close' ? `${ds.ticket} is closing under Sessions: press Answer on its card when it asks.`
       : ds.cmd === 'relay.launch' ? 'Terminal window opened: /ci-relay'
       : ds.cmd === 'session.send' ? 'Sent.' : 'Done.');
     if (ds.cmd === 'session.send') drafts.delete(ds.id);
     // Bridge the gap until the next process scan (15 s) sees the new window.
-    if (ds.cmd === 'ticket.close' || ds.cmd === 'relay.launch') { openedWindows.set(ds.cmd === 'relay.launch' ? 'ci-relay' : `close-${ds.ticket}`, Date.now()); render(); }
+    if (ds.cmd === 'relay.launch') { openedWindows.set('ci-relay', Date.now()); render(); }
     if (r?.session) openLogs.add(r.session);
   } catch (err) { toast(err.message, true); }
 });

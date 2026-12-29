@@ -99,15 +99,17 @@ export const COMMANDS: Record<string, Command> = {
       const running = ctx.agents?.()[ticket];
       if (running?.kind === 'close') throw new Error(`${ticket} is already closing in its own window (PID ${running.pid}).`);
       if (running) throw new Error(`${ticket} is still running (PID ${running.pid}); close it only after its session ends.`);
-      const last = launched.get(`close-${ticket}`);
-      if (last && Date.now() - last < 120_000) throw new Error(`${ticket}'s close window was opened less than 2 minutes ago.`);
+      const here = ctx.host.sessions.find(s => s.kind === 'ticket-close' && s.ticket === ticket && ctx.host.isLive(s));
+      if (here) throw new Error(`${ticket} is already closing here; answer it under Sessions.`);
       const q = readJsonFile(path.join(ctx.cfg.stateDir, 'ci-queue.json'));
       const entry = [q ?? []].flat().find((e: any) => e?.ticket === ticket);
       if (entry?.status !== 'DONE') throw new Error(`${ticket} is not CI DONE (${entry?.status ?? 'not in the CI queue'}); finish it first.`);
+      // Hosted, not a terminal: the takeover question is answered in the cockpit, by you, and the
+      // session is ended once the manifest says done (endClosedTickets).
       const prompt = `/tickets finish ${ticket}`;
-      launched.set(`close-${ticket}`, Date.now());
-      try { await openClaude(ctx, `close-${ticket}`, prompt); } catch (e) { launched.delete(`close-${ticket}`); throw e; }
-      return { ticket, prompt };
+      const m = model(ctx, 'close');
+      const s = ctx.host.start({ kind: 'ticket-close', title: `close ${ticket}`, ticket, cwd: ctx.cfg.devRoot, model: m.model, effort: m.effort, prompt });
+      return { ticket, prompt, session: s.id };
     },
   },
   // CI READY waits for /ci-relay (§10-§11). One live relay only: refused while its heartbeat is fresh.
@@ -220,6 +222,19 @@ function startReview(ctx: Ctx, pr: string): string {
     kind: 'review', title: `review ${pr}`, subject: `review:${pr}`, cwd: ctx.cfg.devRoot, model: m.model, effort: m.effort,
     prompt: `/review-queue ${pr}`, oneShot: true, permissionMode: m.permissionMode,
   }).id;
+}
+
+/** Ends hosted close sessions whose ticket the manifest now marks done, once their turn has finished. */
+export function endClosedTickets(ctx: Ctx): string[] {
+  const ended: string[] = [];
+  for (const s of ctx.host.sessions) {
+    if (s.kind !== 'ticket-close' || !s.ticket || s.status !== 'waiting' || !ctx.host.isLive(s)) continue;
+    const m = readJsonFile(path.join(ctx.cfg.stateDir, 'tickets', `${s.ticket}.json`));
+    if (m?.status !== 'done') continue;
+    ctx.host.stop(s.id, `${s.ticket} is closed; session ended.`);
+    ended.push(s.ticket);
+  }
+  return ended;
 }
 
 /** Called on a timer: starts the next queued review once the lock is free. Returns the started PR, if any. */

@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export type SessionKind = 'ticket' | 'ticket-dry' | 'ticket-resume' | 'free' | 'review';
+export type SessionKind = 'ticket' | 'ticket-dry' | 'ticket-resume' | 'ticket-close' | 'free' | 'review';
 export type SessionStatus = 'working' | 'waiting' | 'permission' | 'stopped' | 'failed';
 
 export interface PendingPermission { requestId: string; tool: string; input: unknown; at: string }
