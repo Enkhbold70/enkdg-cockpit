@@ -297,12 +297,38 @@ function renderTickets(d) {
   fill('tickets-idle', d.idle.map(t => ticketCard(t, queue)));
 }
 
+// "45 min", "2 h 05 min", "3 d 4 h".
+function dur(m) {
+  if (m == null) return '';
+  if (m < 60) return `${m} min`;
+  if (m < 48 * 60) return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
+  return `${Math.floor(m / 1440)} d ${Math.round((m % 1440) / 60)} h`;
+}
+// Queued → build started → installer written → handed off, each with its time and the time spent in between.
+function ciTimes(e) {
+  const t = e.times || {}, closed = ['DONE', 'RELEASED'].includes(e.status);
+  const cell = (label, at, note) => el('div', { class: 'tc' }, el('span', { class: 'muted small' }, label),
+    el('b', {}, at ? fmt(at) : '—'), note ? el('span', { class: 'muted small' }, note) : null);
+  return el('div', { class: 'ci-times' },
+    cell('Queued', t.queued),
+    cell('Build started', t.started, t.waitMin != null ? `${t.started ? 'waited' : 'waiting'} ${dur(t.waitMin)}` : ''),
+    cell('Installer', t.built, t.buildMin != null ? `${t.built ? 'built in' : 'building'} ${dur(t.buildMin)}` : ''),
+    cell(closed ? 'Finished' : 'Handoff', t.done, t.handoffMin != null ? `${t.done ? 'handoff took' : 'waiting'} ${dur(t.handoffMin)}` : ''),
+    cell('Total', null, t.totalMin != null ? `${closed ? '' : 'so far '}${dur(t.totalMin)}` : ''));
+}
+// Your one-word OK for a queued approval, as a button.
+const approveBtn = pr => el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'review.approve', 'data-pr': pr,
+  'data-confirm': `Approve ${pr} on GitHub under your account?\n\nRuns /review-queue approve ${pr}: it posts the approval it drafted, pinned to the commit it reviewed. If new commits arrived since, the skill does not approve.` }, 'Approve');
 function buildState(b) { return !b ? '' : b.building ? 'run' : b.result === 'SUCCESS' ? 'done' : b.result ? 'fail' : 'run'; }
 function renderCi(d) {
   const sec = S.queue || { items: [] };
   $('ci-count').textContent = `${d.queueOpen.length} open`;
   if (!sec.items.length) return fill('ci-list', errLine(sec), empty('The CI queue is empty.'));
-  fill('ci-list', errLine(sec), sec.items.map(e => {
+  const firstClosed = sec.items.find(e => ['DONE', 'RELEASED'].includes(e.status));
+  fill('ci-list', errLine(sec), sec.items.flatMap(e => [e === firstClosed ? el('div', { class: 'divider muted small' }, 'Finished') : null, ciEntry(e)]));
+}
+function ciEntry(e) {
+  {
     const check = e.check ? buildState(e.check) : e.package ? 'done' : e.status === 'CHECK_RUNNING' ? 'run' : '';
     let pkg = e.package ? buildState(e.package) : e.status === 'PACKAGE_RUNNING' ? 'run' : '';
     if (e.status === 'FAILED' && check !== 'fail' && pkg !== 'fail') pkg = 'fail';
@@ -317,8 +343,9 @@ function renderCi(d) {
         e.installer?.version ? el('span', { class: 'muted small' }, e.installer.version.trim()) : null,
         pill(e.actionable ? `${e.status} · waiting` : e.status, cls)),
       el('div', { class: 'steps' }, steps.map(([label, st]) => el('div', { class: `step ${st}` }, el('span', { class: 'track' }), label))),
-      el('div', { class: 'muted small' }, [e.pushedAt && `Pushed ${ago(e.pushedAt)}`, e.lastChecked && `checked ${ago(e.lastChecked)}`, e.lastError].filter(Boolean).join(' · ')));
-  }));
+      ciTimes(e),
+      el('div', { class: 'muted small' }, [e.pushedAt && `Pushed ${fmt(e.pushedAt)}`, e.lastChecked && `checked ${ago(e.lastChecked)}`, e.lastError].filter(Boolean).join(' · ')));
+  }
 }
 
 // ---------------------------------------------------------------- pull requests: tabs
@@ -402,8 +429,8 @@ function renderToReview(showReviewed) {
     const queuedOk = (S.reviews?.items?.approvals || []).find(x => x.pr === r.pr);
     if (r.enough) side = pill(`${r.devApprovals} approvals · enough`, 'green', 'Two developer approvals: no more review needed');
     // Reviewed already: the approval waits for your OK, so another review run would find nothing to do.
-    else if (queuedOk && !busy) side = pill('Approval queued · your OK', 'amber',
-      `Reviewed at ${queuedOk.detail || 'its head'}; post it with /review-queue approve. Another review run would post nothing.`);
+    else if (queuedOk && !busy) side = [pill('Approval queued · your OK', 'amber',
+      `Reviewed at ${queuedOk.detail || 'its head'}. Another review run would post nothing.`), approveBtn(r.pr)];
     else if (qpos) side = [pill(`Queued #${qpos}`, 'blue', 'Starts when the running review finishes'),
       el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'review.unqueue', 'data-pr': r.pr }, 'Remove')];
     else if (busy) side = [el('a', { href: '#sessions' }, pill(`Reviewing · ${ago(busy.createdAt).replace(' ago', '')}`, 'blue', `Last activity ${ago(busy.updatedAt)}`)),
@@ -498,8 +525,9 @@ function renderReviews(d) {
   kids.push(el('div', { class: 'sub-head' }, 'Waiting for your OK', pill(String(r.approvals.length), r.approvals.length ? 'amber' : '')));
   kids.push(r.approvals.length
     ? [r.approvals.map(a => el('div', { class: 'item' }, dot('amber'),
-        el('div', { class: 'main-col' }, el('div', { class: 'title' }, prLink(a.pr)), el('div', { class: 'sub' }, a.detail || 'approval queued'))
-      )), el('div', { class: 'muted small' }, 'Post them with /review-queue approve.')]
+        el('div', { class: 'main-col' }, el('div', { class: 'title' }, prLink(a.pr)), el('div', { class: 'sub' }, a.detail || 'approval queued')),
+        approveBtn(a.pr)
+      )), el('div', { class: 'muted small' }, 'Approve runs /review-queue approve for that PR; it posts the approval at the reviewed commit.')]
     : empty('No approvals queued.'));
 
   if (r.held.length) {
@@ -665,7 +693,7 @@ document.addEventListener('click', async e => {
   if (!b) return;
   const ds = b.dataset;
   if (ds.confirm && !window.confirm(ds.confirm)) return;
-  const params = ds.cmd === 'review.run' || ds.cmd === 'review.unqueue' ? { pr: ds.pr }
+  const params = ['review.run', 'review.unqueue', 'review.approve'].includes(ds.cmd) ? { pr: ds.pr }
     : ds.cmd === 'session.permission' ? { id: ds.id, requestId: ds.req, allow: ds.allow === '1' }
     : ds.cmd === 'ticket.launch' ? { ticket: ds.ticket, resume: ds.resume === '1' }
     : ds.cmd === 'ticket.close' ? { ticket: ds.ticket }
@@ -678,6 +706,7 @@ document.addEventListener('click', async e => {
   try {
     const r = await busy(b, () => command(ds.cmd, params, !!ds.confirm));
     toast(ds.cmd === 'review.run' ? (r.queued ? `Another review is running: ${ds.pr} is queued (#${r.position}).` : `Review of ${ds.pr} started.`)
+      : ds.cmd === 'review.approve' ? `Approving ${ds.pr}: follow it under Sessions.`
       : ds.cmd === 'review.unqueue' ? `${ds.pr} removed from the queue.`
       : ds.cmd === 'review.cancel' ? `Review cancelled. Review lock ${r?.lock || 'none'}.`
       : ds.cmd === 'ticket.launch' ? `Terminal window opened: ${r.prompt}`
@@ -809,21 +838,24 @@ function renderVms(d) {
     const owner = v.lease ? (v.lease.ticket || 'unknown ticket') : '';
     const used = i.DiskGB ? Math.round(100 * (1 - (i.FreeGB || 0) / i.DiskGB)) : null;
     const others = (v.assigned || []).filter(t => t !== owner);
-    return el('div', { class: 'vm' },
-      el('div', { class: 'head' }, el('b', {}, v.name),
-        v.busy ? pill('operation running', 'red') : owner ? pill('leased', 'amber') : others.length ? pill('reserved', 'blue') : pill('free', 'green')),
-      owner ? el('div', { class: 'small' }, 'Leased to ', el('a', { href: '#tickets', class: 'key' }, owner),
-        v.lease.since ? el('span', { class: 'muted' }, ` · since ${fmt(v.lease.since)}`) : null) : null,
-      v.busy ? el('div', { class: 'small' }, `Lab operation in progress since ${fmt(v.busySince)}`) : null,
-      others.length ? el('div', { class: 'muted small', title: 'The lease file decides who holds the VM; these ticket manifests still name it.' },
-        owner ? `Also named in an old manifest (not a lease): ${others.map(k => { const t = (S.tickets?.items || []).find(x => x.ticket === k);
-          return t?.lastActivity ? `${k}, idle since ${fmt(t.lastActivity)}` : k; }).join('; ')}` : `Named in manifest: ${others.join(', ')}`) : null,
+    // Same card as a ticket: accent strip by state, head with name and state, tags, body, foot.
+    const [state, color] = v.busy ? ['operation running', 'red'] : owner ? ['leased', 'amber'] : others.length ? ['reserved', 'blue'] : ['free', 'green'];
+    return el('div', { class: 'card vm-card', style: `--accent: var(--${color})` },
+      el('div', { class: 'head' }, el('span', { class: 'key' }, v.name), pill(state, color)),
       el('div', { class: 'tags' },
         i.OracleDb ? el('span', { class: 'db ora' }, `Oracle ${i.OracleDb}`) : null,
-        i.MySql ? el('span', { class: 'db my' }, `MySQL ${i.MySql}`) : null),
-      el('div', { class: 'small' }, i.Prism ? `Prism ${i.Prism}` : el('span', { class: 'muted' }, 'Prism not installed')),
+        i.MySql ? el('span', { class: 'db my' }, `MySQL ${i.MySql}`) : null,
+        i.Prism ? pill(`Prism ${i.Prism}`, 'brand') : pill('Prism not installed')),
+      owner ? el('div', { class: 'run on' }, el('span', { class: 'dot amber' }),
+        el('span', {}, 'Leased to ', el('a', { href: '#tickets', class: 'key' }, owner), v.lease.since ? ` · since ${fmt(v.lease.since)}` : '')) : null,
+      v.busy ? el('div', { class: 'run on' }, el('span', { class: 'dot red pulse' }), el('span', {}, `Lab operation in progress since ${fmt(v.busySince)}`)) : null,
+      others.length ? el('div', { class: 'last', title: 'The lease file decides who holds the VM; these ticket manifests still name it.' },
+        owner ? `Also named in an old manifest (not a lease): ${others.map(k => { const t = (S.tickets?.items || []).find(x => x.ticket === k);
+          return t?.lastActivity ? `${k}, idle since ${fmt(t.lastActivity)}` : k; }).join('; ')}` : `Named in manifest: ${others.join(', ')}`) : null,
       used != null ? el('div', { class: `meter ${used > 85 ? 'low' : ''}`, title: `${i.FreeGB} GB free of ${i.DiskGB} GB` }, el('span', { style: `width:${used}%` })) : null,
-      el('div', { class: 'muted small' }, [i.MemGB && `${i.MemGB} GB RAM`, i.FreeGB != null && `${i.FreeGB} GB free`, i.Probed && `probed ${ago(i.Probed)}`].filter(Boolean).join(' · ')));
+      el('div', { class: 'foot' },
+        el('span', {}, [i.MemGB && `${i.MemGB} GB RAM`, i.FreeGB != null && `${i.FreeGB} GB free`].filter(Boolean).join(' · ')),
+        el('span', {}, i.Probed ? `probed ${ago(i.Probed)}` : '')));
   }));
 }
 

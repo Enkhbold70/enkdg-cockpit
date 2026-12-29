@@ -180,6 +180,22 @@ export const COMMANDS: Record<string, Command> = {
       return { lock: 'removed' };
     },
   },
+  // Your OK for one queued approval: runs `/review-queue approve <pr>` exactly as typed; the skill posts
+  // it pinned to the reviewed SHA. Only a PR already in the skill's approvals list is accepted.
+  'review.approve': {
+    confirm: true,
+    run(ctx, p) {
+      notStopped(ctx);
+      const pr = str(p, 'pr', /^[\w.-]{1,100}#\d{1,6}$/);
+      const st = readJsonFile(path.join(ctx.cfg.ticketLogs, 'scratchpad', 'review-queue', 'state.json'));
+      if (!st?.approvals?.[pr]) throw new Error(`${pr} has no queued approval.`);
+      if (reviewBusy(ctx)) throw new Error('A review run is in progress; approve when it finishes.');
+      const m = model(ctx, 'review');
+      const s = ctx.host.start({ kind: 'review', title: `approve ${pr}`, subject: `approve:${pr}`, cwd: ctx.cfg.devRoot,
+        model: m.model, effort: m.effort, prompt: `/review-queue approve ${pr}`, oneShot: true, permissionMode: m.permissionMode });
+      return { session: s.id };
+    },
+  },
   'session.send': { confirm: false, run(ctx, p) { ctx.host.send(str(p, 'id'), str(p, 'text')); } },
   'session.permission': {
     confirm: false,

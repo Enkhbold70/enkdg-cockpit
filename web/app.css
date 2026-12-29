@@ -343,3 +343,10 @@ table.stages tr.fail td { background: rgba(239, 68, 68, .08); }
 .card .foot { flex-wrap: nowrap; }
 .card .foot > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card .actions { flex: none; }
+/* Lab VMs use the ticket card; CI entries show their timeline. */
+#vms-list.vms { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+.vm-card .head .pill:last-child { margin-left: auto; }
+.ci-times { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.ci-times .tc { display: grid; gap: 2px; padding: 6px 8px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); min-width: 0; }
+.ci-times .tc b { font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.divider { margin: 6px 2px 0; text-transform: uppercase; letter-spacing: .6px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }

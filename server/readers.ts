@@ -20,17 +20,52 @@ export const CLOSED = ['DONE', 'RELEASED'];
 export interface QueueEntry {
   ticket: string; status: string; handledStatus?: string; prs?: string[]; line?: string; base?: string;
   pushedAt?: string; lastChecked?: string; lastError?: string; reason?: string; headVerified?: boolean;
-  package?: { number?: number; result?: string; building?: boolean; url?: string } | null;
-  check?: { number?: number; result?: string; building?: boolean; url?: string } | null;
+  package?: { number?: number; result?: string; building?: boolean; url?: string; started?: string } | null;
+  check?: { number?: number; result?: string; building?: boolean; url?: string; started?: string } | null;
   installer?: { path?: string; version?: string; written?: string } | null;
+  enqueuedAt?: string; log?: string[];
   actionable?: boolean;
+  times?: QueueTimes;
+}
+/** When the entry was queued, its first build started, the installer was written and the handoff finished. */
+export interface QueueTimes {
+  queued?: string; started?: string; built?: string; done?: string;
+  waitMin?: number; buildMin?: number; handoffMin?: number; totalMin?: number;
+}
+
+const ms = (s?: string) => (s ? Date.parse(s) : NaN);
+const mins = (a?: string, b?: string) => {
+  const d = (ms(b) - ms(a)) / 60_000;
+  return Number.isFinite(d) && d >= 0 ? Math.round(d) : undefined;
+};
+export function queueTimes(e: QueueEntry, at = new Date().toISOString()): QueueTimes {
+  const queued = e.enqueuedAt ?? e.pushedAt;
+  const started = [e.check?.started, e.package?.started].filter((s): s is string => !!s && !isNaN(ms(s))).sort()[0];
+  const built = e.installer?.written;
+  // A closed entry finished at its last log line (the relay or the session that handled it).
+  const done = CLOSED.includes(e.status)
+    ? (e.log ?? []).map(l => /^(\d{4}-\d\d-\d\dT[\d:.]+Z)/.exec(l)?.[1]).filter(Boolean).sort().at(-1) ?? e.lastChecked
+    : undefined;
+  return {
+    queued, started, built, done,
+    waitMin: mins(queued, started ?? (done ? undefined : at)),
+    buildMin: started ? mins(started, built ?? (done ? undefined : at)) : undefined,
+    handoffMin: built ? mins(built, done ?? at) : undefined,
+    totalMin: mins(queued, done ?? at),
+  };
 }
 
 export function readQueue(cfg: Config): Section<QueueEntry[]> {
   const r = readJson<QueueEntry[] | QueueEntry>(path.join(cfg.stateDir, 'ci-queue.json'));
   if (r.error) return { at: now(), items: [], error: r.error };
   const list = r.value == null ? [] : Array.isArray(r.value) ? r.value : [r.value];
-  for (const e of list) e.actionable = ACTIONABLE.includes(e.status) && e.status !== (e.handledStatus ?? '');
+  for (const e of list) {
+    e.actionable = ACTIONABLE.includes(e.status) && e.status !== (e.handledStatus ?? '');
+    e.times = queueTimes(e);
+  }
+  // Open entries first, newest queued on top; finished ones below, most recently finished first.
+  const key = (e: QueueEntry) => (CLOSED.includes(e.status) ? ms(e.times?.done) : ms(e.times?.queued)) || 0;
+  list.sort((a, b) => Number(CLOSED.includes(a.status)) - Number(CLOSED.includes(b.status)) || key(b) - key(a));
   return { at: now(), items: list };
 }
 

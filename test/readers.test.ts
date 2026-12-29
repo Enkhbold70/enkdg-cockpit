@@ -1,3 +1,4 @@
+import { queueTimes } from '../server/readers.ts';
 // Readers against a temporary state folder; never touches the real .claude state.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -140,4 +141,14 @@ test('ticket stage comes from the latest timing run; agents are matched by sessi
   ]);
   assert.deepEqual(b, { 'RPI-8': { pid: 4, started: '2026-01-01T02:00:00Z', kind: 'close' }, 'RPI-9': { pid: 5, started: '2026-01-01T00:00:00Z', kind: 'work' } });
   assert.deepEqual(R.relayProcess([{ pid: 9, started: 's', cmd: 'claude.exe --model m -n ci-relay /ci-relay' }]), { pid: 9, started: 's' });
+});
+
+test('CI queue times: waited, built, handed off; an open entry counts up to now', () => {
+  const done = queueTimes({ ticket: 'RPI-1', status: 'DONE', enqueuedAt: '2026-01-01T10:00:00Z',
+    package: { started: '2026-01-01T10:12:00Z' }, check: { started: '2026-01-01T10:05:00Z' },
+    installer: { written: '2026-01-01T11:05:00Z' }, log: ['2026-01-01T11:20:00Z s handled READY', '2026-01-01T11:00:00Z s older'] });
+  assert.deepEqual([done.started, done.done, done.waitMin, done.buildMin, done.handoffMin, done.totalMin],
+    ['2026-01-01T10:05:00Z', '2026-01-01T11:20:00Z', 5, 60, 15, 80]);
+  const open = queueTimes({ ticket: 'RPI-2', status: 'WAITING', enqueuedAt: '2026-01-01T10:00:00Z' }, '2026-01-01T10:30:00Z');
+  assert.deepEqual([open.waitMin, open.buildMin, open.done, open.totalMin], [30, undefined, undefined, 30]);
 });

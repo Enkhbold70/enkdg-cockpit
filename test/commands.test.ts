@@ -130,6 +130,18 @@ test('ticket.close hosts /tickets finish only for a CI DONE ticket that is not r
   assert.equal(started.length, 1);
 });
 
+test('review.approve runs /review-queue approve only for a queued approval', async () => {
+  const { c, started, root } = ctx();
+  const dir = path.join(root, 'scratchpad', 'review-queue');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ approvals: { 'rp-x#28': { sha: 'abc' } } }));
+  await assert.rejects(runCommand(c, 'review.approve', { pr: 'rp-x#29' }, true), /no queued approval/);
+  await assert.rejects(runCommand(c, 'review.approve', { pr: 'rp-x#28' }, false), /confirmation/);
+  await runCommand(c, 'review.approve', { pr: 'rp-x#28' }, true);
+  assert.equal(started[0].prompt, '/review-queue approve rp-x#28');
+  assert.equal(started[0].permissionMode, 'auto');
+});
+
 test('a hosted close session ends once its turn is over and the manifest says done', () => {
   const { c, stateDir } = ctx();
   const stopped: string[] = [];
