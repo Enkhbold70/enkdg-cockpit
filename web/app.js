@@ -13,6 +13,7 @@ const ICONS = {
   pr: ['M18 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M6 9v12', 'M13 6h3a2 2 0 0 1 2 2v7'],
   server: ['M4 3h16v8H4z', 'M4 13h16v8H4z', 'M8 7h.01', 'M8 17h.01'],
   clock: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z', 'M12 6v6l4 2'],
+  refresh: ['M21 12a9 9 0 0 1-15.5 6.2L3 16', 'M3 12a9 9 0 0 1 15.5-6.2L21 8', 'M21 3v5h-5', 'M3 21v-5h5'],
   gear: ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z'],
   folder: ['M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2z'],
   check: ['M20 6 9 17l-5-5'],
@@ -142,6 +143,8 @@ function renderHeader() {
   const h = Number(new Intl.DateTimeFormat('en-US', { timeZone: S.timeZone, hour: 'numeric', hourCycle: 'h23' }).format(new Date()));
   $('greeting').textContent = VIEWS[view()] || (h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening');
   $('updated').textContent = `Updated ${fmt(new Date())}${S.refreshing?.length ? ` · refreshing ${S.refreshing.join(', ')}…` : ''}`;
+  $('refresh').classList.toggle('spinning', !!S.refreshing?.length);
+  $('refresh').dataset.tip = S.refreshing?.length ? `Refreshing ${S.refreshing.join(', ')}…` : 'Refresh all';
 }
 
 function stat(ic, label, value, sub, accent, target) {
@@ -853,9 +856,10 @@ $('theme').addEventListener('click', () => { const t = currentTheme() === 'dark'
 async function refresh(what) {
   await fetch(`/api/refresh${what ? `?what=${what}` : ''}`, { method: 'POST', headers: { 'x-enkdg-token': token } });
 }
+$('refresh').replaceChildren(icon('refresh'));
 $('refresh').addEventListener('click', async e => {
   e.currentTarget.disabled = true;
-  await Promise.all(['prs', 'requests', 'schedules', 'repos'].map(refresh));
+  await Promise.all(['prs', 'requests', 'schedules', 'repos', 'settings', 'agents'].map(refresh));
   setTimeout(() => { $('refresh').disabled = false; }, 3000);
 });
 $('prs-refresh').addEventListener('click', () => { refresh('prs'); refresh('requests'); });
