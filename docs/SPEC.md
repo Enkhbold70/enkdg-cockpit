@@ -119,8 +119,8 @@ Detail tabs: Activity (session events), Audit (`<KEY>.md` rendered), Diff, Notes
 ### 5.3 Development (free sessions)
 - Start a Claude session in a chosen repo or worktree with a title and first instruction; chat with it in the UI.
   This replaces most of my ad-hoc terminal chat.
-- Repo state panel (as `/repo-state`): branch, dirty, ahead/behind for the five rp-dev-* repos plus PrismNG
-  and rp-prism-backend.
+- Repo state panel (as `/repo-state`): branch, dirty, ahead/behind for the five rp-dev-* repos plus
+  rp-prism-backend.
 - Quick actions: open in editor, run the repo's linter on changed files, single-unit Delphi compile.
 
 ### 5.4 CI and builds
