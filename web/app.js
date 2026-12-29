@@ -714,6 +714,8 @@ document.addEventListener('click', e => {
   if (card && !e.target.closest('button, a, input, select, summary')) openTicket(card.dataset.ticket);
   const vmCard = e.target.closest('.card[data-vm]');
   if (vmCard && !e.target.closest('button, a, input, select, summary')) openVm(vmCard.dataset.vm);
+  const repoRow = e.target.closest('[data-repo]');
+  if (repoRow && !e.target.closest('button, a, input, select, summary')) openRepo(repoRow.dataset.repo);
   const tk = e.target.closest('[data-open-ticket]');
   if (tk) { e.preventDefault(); openTicket(tk.dataset.openTicket); }
   if (e.target.closest('[data-vm-fresh]')) { drawer.fresh = true; loadDrawer(); }
@@ -964,7 +966,7 @@ function renderVms(d) {
 function renderRepos() {
   const sec = S.repos;
   if (!sec) return fill('repos-list', skeleton(4));
-  fill('repos-list', errLine(sec), sec.items.map(r => el('div', { class: 'item', title: r.path },
+  fill('repos-list', errLine(sec), sec.items.map(r => el('div', { class: 'item clickable', title: `${r.path}\nOpen changes, commits and worktrees`, 'data-repo': r.name },
     dot(r.error ? 'red' : r.dirty ? 'amber' : 'green'),
     el('div', { class: 'main-col' }, el('div', { class: 'title' }, r.name),
       r.error ? el('div', { class: 'err' }, r.error) : el('div', { class: 'sub' }, el('span', { class: 'branch' }, r.branch))),
@@ -982,7 +984,7 @@ const mins = (a, b) => { const m = Math.max(0, Math.round((new Date(b || Date.no
 async function loadDrawer() {
   if (!drawer.key) return;
   try {
-    const r = await fetch(`/api/${drawer.kind === 'vm' ? 'vms' : 'tickets'}/${encodeURIComponent(drawer.key)}${drawer.fresh ? '?fresh=1' : ''}`, { cache: 'no-store' });
+    const r = await fetch(`/api/${{ vm: 'vms', repo: 'repos' }[drawer.kind] || 'tickets'}/${encodeURIComponent(drawer.key)}${drawer.fresh ? '?fresh=1' : ''}`, { cache: 'no-store' });
     drawer.fresh = false;
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || r.statusText);
@@ -1008,6 +1010,7 @@ function closeDrawer() {
 function renderDrawer() {
   if (!drawer.key) return;
   if (drawer.kind === 'vm') return renderVmDrawer();
+  if (drawer.kind === 'repo') return renderRepoDrawer();
   const d = drawer.data, t = (S.tickets?.items || []).find(x => x.ticket === drawer.key), a = agentOf(drawer.key);
   fill('drawer-title', el('span', { class: 'key' }, drawer.key), t?.line ? pill(t.line.replace(/^Release\//, 'R/'), 'brand') : null,
     a ? pill('running', 'green') : pill(t?.status || '…'));
@@ -1037,9 +1040,52 @@ function renderDrawer() {
 
 // The state stream refreshes the header (running, stage); the body follows its own 5 s fetch.
 function renderDrawerHead() {
-  if (!drawer.key || drawer.kind === 'vm') return;
+  if (!drawer.key || drawer.kind !== 'ticket') return;
   const t = (S.tickets?.items || []).find(x => x.ticket === drawer.key);
   fill('drawer-status', t ? runLine(t) : null, drawer.error ? el('div', { class: 'err' }, drawer.error) : null);
+}
+
+// ---------------------------------------------------------------- repository drawer (read-only)
+function openRepo(name) {
+  Object.assign(drawer, { key: name, kind: 'repo', data: null, error: null });
+  if (!['changes', 'commits', 'worktrees'].includes(drawer.tab)) drawer.tab = 'changes';
+  $('drawer').hidden = false; document.body.classList.add('drawer-open');
+  $('drawer-body').replaceChildren(...[skeleton(4)].flat());
+  clearInterval(drawer.timer);
+  drawer.timer = setInterval(loadDrawer, 30_000);
+  loadDrawer();
+}
+// Porcelain status codes in words.
+const GIT_CODE = { M: 'modified', A: 'added', D: 'deleted', R: 'renamed', C: 'copied', U: 'conflict', '?': 'untracked', '!': 'ignored' };
+const gitWord = c => c === '??' ? 'untracked' : [...new Set([...c].filter(x => x !== ' ').map(x => GIT_CODE[x] || x))].join(', ');
+function renderRepoDrawer() {
+  const d = drawer.data, r = (S.repos?.items || []).find(x => x.name === drawer.key) || {};
+  const behind = d?.behind ?? r.behind, ahead = d?.ahead ?? r.ahead;
+  fill('drawer-title', el('span', { class: 'key' }, drawer.key), el('span', { class: 'branch' }, d?.branch || r.branch || '?'),
+    (d?.filesTotal ?? r.dirty) ? pill(`${d?.filesTotal ?? r.dirty} changed`, 'amber') : pill('clean', 'green'));
+  fill('drawer-status', el('div', { class: 'run' }, el('span', { class: 'dot' }), el('span', { class: 'muted' },
+    [d?.path || r.path, d?.upstream ? `tracks ${d.upstream}${d.track === 'gone' ? ' (gone on the remote)' : ''}` : 'no upstream', ahead != null && `${ahead} ahead, ${behind} behind`].filter(Boolean).join(' · '))),
+    drawer.error ? el('div', { class: 'err' }, drawer.error) : null);
+  const tabs = [['changes', 'Changes', d ? d.filesTotal : ''], ['commits', 'Commits', d ? d.commits.length : ''], ['worktrees', 'Worktrees', d ? d.worktrees.length : '']];
+  fill('drawer-tabs', tabs.map(([id, label, n]) => el('button', { type: 'button', role: 'tab', class: `tab${drawer.tab === id ? ' on' : ''}`, 'data-drawer-tab': id },
+    label, n !== '' ? el('span', { class: 'n' }, String(n)) : null)));
+  if (!d) return;
+  if (drawer.tab === 'changes') fill('drawer-body', d.files.length
+    ? [el('table', { class: 'stages' }, el('tbody', {}, d.files.map(f => el('tr', {},
+        el('td', {}, pill(gitWord(f.code), f.code === '??' ? '' : f.code.includes('D') ? 'red' : f.code.includes('U') ? 'red' : 'amber')),
+        el('td', { class: 'mono' }, f.path))))),
+      d.filesTotal > d.files.length ? el('div', { class: 'muted small' }, `First ${d.files.length} of ${d.filesTotal}.`) : null]
+    : empty('Working tree clean.'));
+  else if (drawer.tab === 'commits') fill('drawer-body', el('table', { class: 'stages' }, el('tbody', {}, d.commits.map(c => el('tr', {},
+    el('td', { class: 'mono' }, c.sha), el('td', { class: 'mono' }, fmt(c.at)), el('td', {}, c.subject, el('span', { class: 'muted small' }, ` · ${c.author}`)))))));
+  else fill('drawer-body', d.worktreeError ? el('div', { class: 'err' }, d.worktreeError) : el('table', { class: 'stages' }, el('tbody', {}, d.worktrees.map(w => {
+    const key = /^(RPI-\d+)/i.exec(w.branch || '')?.[1]?.toUpperCase();
+    const known = key && (S.tickets?.items || []).some(t => t.ticket === key);
+    return el('tr', {},
+      el('td', {}, w.main ? pill('main checkout', 'brand') : known ? ticketLink(key) : key || ''),
+      el('td', {}, el('span', { class: 'branch' }, w.branch || `detached ${w.head || ''}`)),
+      el('td', { class: 'mono small' }, w.path, w.prunable ? pill('prunable', 'amber') : null, w.locked ? pill('locked') : null));
+  }))));
 }
 
 // ---------------------------------------------------------------- VM drawer (read-only)

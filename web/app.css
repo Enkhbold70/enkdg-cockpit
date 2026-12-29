@@ -366,3 +366,4 @@ table.kvt th { width: 140px; text-align: left; color: var(--muted); font-weight:
 .lines { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .lines .lb { display: inline-flex; align-items: center; gap: 4px; }
 #drawer-body .lines { display: grid; gap: 6px; }
+.item.clickable { cursor: pointer; } .item.clickable:hover { background: var(--panel2); }

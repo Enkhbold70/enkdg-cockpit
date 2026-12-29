@@ -10,6 +10,7 @@ import { SessionHost } from './sessions.ts';
 import { readSettings } from './settings.ts';
 import { ticketDetail } from './detail.ts';
 import { vmHostInfo, vmOperations } from './vmdetail.ts';
+import { repoDetail } from './repodetail.ts';
 import { drainReviews, endClosedTickets, folders, readPending, reviewLock, runCommand } from './commands.ts';
 
 const cfg = loadConfig();
@@ -162,6 +163,10 @@ const server = http.createServer(async (req, res) => {
     const ticketMatch = /^\/api\/tickets\/([A-Z]+-\d+)$/.exec(url.pathname);
     if (ticketMatch) {
       try { return json(res, 200, ticketDetail(cfg, ticketMatch[1])); } catch (e: any) { return json(res, 404, { error: e.message }); }
+    }
+    const repoMatch = /^\/api\/repos\/([\w.-]{1,60})$/.exec(url.pathname);
+    if (repoMatch) {
+      try { return json(res, 200, await repoDetail(cfg, repoMatch[1])); } catch (e: any) { return json(res, 404, { error: e.message }); }
     }
     const vmMatch = /^\/api\/vms\/([\w.-]{1,40})$/.exec(url.pathname);
     if (vmMatch) {
