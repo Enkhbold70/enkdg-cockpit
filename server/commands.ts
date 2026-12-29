@@ -36,6 +36,15 @@ function readJsonFile(file: string): any {
   return r.value ?? null;
 }
 
+/** A new terminal window running one Claude prompt, with the same clean environment Start-Ticket gives. */
+async function openClaude(ctx: Ctx, title: string, prompt: string) {
+  const r = await ctx.script!(path.join(ROOT, 'scripts', 'Open-ClaudeWindow.ps1'),
+    ['-Title', title, '-Prompt', prompt, '-LaunchFile', path.join(ctx.dataDir, `${title}.launch.ps1`), '-DevRoot', ctx.cfg.devRoot]);
+  const out = `${r.out}\n${r.err}`.trim().split(/\r?\n/).slice(-4).join('\n');
+  if (r.code) throw new Error(`Opening the window failed: ${out}`);
+  return out;
+}
+
 function notStopped(ctx: Ctx) {
   if (readStop(ctx.cfg).set) throw new Error('bugfix-agent.STOP is set. Clear it before starting agent work.');
 }
@@ -79,7 +88,8 @@ export const COMMANDS: Record<string, Command> = {
       return { ticket, prompt, output: out };
     },
   },
-  // A ticket whose CI is DONE: Stop-Ticket.ps1 marks it done and releases its VM lease. Worktrees stay.
+  // A ticket whose CI is DONE. Stop-Ticket only runs from the session that owns the ticket, and taking over
+  // a finished owner's ticket needs your yes in chat, so this opens /tickets finish KEY in its own window.
   'ticket.close': {
     confirm: true,
     async run(ctx, p) {
@@ -89,10 +99,9 @@ export const COMMANDS: Record<string, Command> = {
       const q = readJsonFile(path.join(ctx.cfg.stateDir, 'ci-queue.json'));
       const entry = [q ?? []].flat().find((e: any) => e?.ticket === ticket);
       if (entry?.status !== 'DONE') throw new Error(`${ticket} is not CI DONE (${entry?.status ?? 'not in the CI queue'}); finish it first.`);
-      const r = await ctx.script!(path.join(ctx.cfg.toolsDir, 'Stop-Ticket.ps1'), [ticket]);
-      const out = `${r.out}\n${r.err}`.trim().split(/\r?\n/).slice(-6).join('\n');
-      if (r.code) throw new Error(`Stop-Ticket failed: ${out}`);
-      return { ticket, output: out };
+      const prompt = `/tickets finish ${ticket}`;
+      await openClaude(ctx, `close-${ticket}`, prompt);
+      return { ticket, prompt };
     },
   },
   // CI READY waits for /ci-relay (§10-§11). One live relay only: refused while its heartbeat is fresh.
@@ -106,11 +115,8 @@ export const COMMANDS: Record<string, Command> = {
       const last = launched.get('ci-relay');
       if (last && Date.now() - last < 120_000) throw new Error('/ci-relay was opened less than 2 minutes ago; check its window.');
       launched.set('ci-relay', Date.now());
-      const r = await ctx.script!(path.join(ROOT, 'scripts', 'Start-Relay.ps1'),
-        ['-LaunchFile', path.join(ctx.dataDir, 'ci-relay.launch.ps1'), '-DevRoot', ctx.cfg.devRoot]);
-      const out = `${r.out}\n${r.err}`.trim().split(/\r?\n/).slice(-4).join('\n');
-      if (r.code) { launched.delete('ci-relay'); throw new Error(`Start-Relay failed: ${out}`); }
-      return { output: out };
+      try { return { prompt: '/ci-relay', output: await openClaude(ctx, 'ci-relay', '/ci-relay') }; }
+      catch (e) { launched.delete('ci-relay'); throw e; }
     },
   },
   'session.free': {

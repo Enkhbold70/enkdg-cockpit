@@ -227,7 +227,7 @@ function cardActions(t, q, running) {
   const resume = btn('ghost', { 'data-cmd': 'ticket.launch', 'data-ticket': t.ticket, 'data-resume': '1', title: 'Continue /ticket-work from where it stopped',
     'data-confirm': `Open a new terminal window running:\n\n/ticket-work ${t.ticket} --resume\n\nIt loads the ticket's notes and audit and continues from the first stage not yet proven, exactly as Start-Ticket.ps1 -Launch does.` }, 'Resume');
   if (q?.status === 'DONE') return [btn('primary', { 'data-cmd': 'ticket.close', 'data-ticket': t.ticket,
-    'data-confirm': `Close ${t.ticket}?\n\nRuns Stop-Ticket.ps1 ${t.ticket}: marks the ticket file done and releases its VM lease. Worktrees, branches, the PR and Jira are not touched.` }, 'Close')];
+    'data-confirm': `Close ${t.ticket}?\n\nOpens a new terminal window running /tickets finish ${t.ticket}. Its finished session still owns the ticket, so that session asks for your yes to take it over, then runs Stop-Ticket: the ticket is marked done and its VM lease released. Worktrees, branches, the PR and Jira are not touched.` }, 'Close')];
   if (q?.status === 'READY' && !S.relay?.alive) return [btn('primary', { 'data-cmd': 'relay.launch',
     'data-confirm': 'Open a new terminal window running /ci-relay?\n\nIt finishes every ticket handed to the CI queue (build note, development result, Pending QA). Only one relay may be live; the cockpit refuses if one is.' }, 'Run /ci-relay'), resume];
   return [resume];
@@ -657,7 +657,7 @@ document.addEventListener('click', async e => {
       : ds.cmd === 'review.unqueue' ? `${ds.pr} removed from the queue.`
       : ds.cmd === 'review.cancel' ? `Review cancelled. Review lock ${r?.lock || 'none'}.`
       : ds.cmd === 'ticket.launch' ? `Terminal window opened: ${r.prompt}`
-      : ds.cmd === 'ticket.close' ? `${ds.ticket} closed: marked done, VM lease released.`
+      : ds.cmd === 'ticket.close' ? `Terminal window opened: ${r.prompt}. Answer its takeover question there.`
       : ds.cmd === 'relay.launch' ? 'Terminal window opened: /ci-relay'
       : ds.cmd === 'session.send' ? 'Sent.' : 'Done.');
     if (ds.cmd === 'session.send') drafts.delete(ds.id);
