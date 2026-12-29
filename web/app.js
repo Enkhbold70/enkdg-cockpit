@@ -79,7 +79,7 @@ function derive() {
     queueOpen: queue.filter(e => !['DONE', 'RELEASED'].includes(e.status)),
     queueWaiting: queue.filter(e => e.actionable),
     prsMine, prsMe: prsMine.filter(p => p.WaitingOn === 'me'),
-    vms, vmsFree: vms.filter(v => !v.lease && !v.busy),
+    vms, vmsFree: vms.filter(v => !v.lease && !v.busy && !(v.assigned || []).length),
     needs: S.needs || [],
     schedBad: (S.schedules?.items || []).filter(t => !t.ok),
     reposDirty: (S.repos?.items || []).filter(r => r.dirty || r.error),
@@ -252,11 +252,16 @@ function renderVms(d) {
   $('vms-count').textContent = `${d.vmsFree.length} of ${d.vms.length} free`;
   fill('vms-list', errLine(sec), sec.items.map(v => {
     const i = v.inventory || {};
-    const lease = v.lease ? (v.lease.ticket || 'leased') : '';
+    const owner = v.lease ? (v.lease.ticket || 'unknown ticket') : '';
     const used = i.DiskGB ? Math.round(100 * (1 - (i.FreeGB || 0) / i.DiskGB)) : null;
+    const others = (v.assigned || []).filter(t => t !== owner);
     return el('div', { class: 'vm' },
       el('div', { class: 'head' }, el('b', {}, v.name),
-        lease ? pill(lease, 'amber') : v.busy ? pill('busy', 'amber') : pill('free', 'green')),
+        v.busy ? pill('operation running', 'red') : owner ? pill('leased', 'amber') : others.length ? pill('reserved', 'blue') : pill('free', 'green')),
+      owner ? el('div', { class: 'small' }, 'Leased to ', el('a', { href: '#tickets', class: 'key' }, owner),
+        v.lease.since ? el('span', { class: 'muted' }, ` · since ${fmt(v.lease.since)}`) : null) : null,
+      v.busy ? el('div', { class: 'small' }, `Lab operation in progress since ${fmt(v.busySince)}`) : null,
+      others.length ? el('div', { class: 'muted small' }, `Named in manifest: ${others.join(', ')}`) : null,
       el('div', { class: 'tags' },
         i.OracleDb ? el('span', { class: 'db ora' }, `Oracle ${i.OracleDb}`) : null,
         i.MySql ? el('span', { class: 'db my' }, `MySQL ${i.MySql}`) : null),

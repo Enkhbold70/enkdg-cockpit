@@ -75,15 +75,18 @@ test('tickets read manifest, audit tail and idle time; STOP is detected', () => 
   assert.ok(needs.some(n => n.ticket === 'RPI-5' && /idle/.test(n.text)));
 });
 
-test('VMs merge inventory, leases and busy flags', () => {
+test('VMs merge inventory, lease holder and manifest; a leftover .busy file is not busy', () => {
   const { cfg, write } = fixture();
-  write(path.join(cfg.toolsDir, '.vm-inventory.json'), { vm1: { Prism: '2.5.6.1' }, vm2: {} });
-  write(path.join(cfg.stateDir, 'vm-leases.json'), { vm2: { ticket: 'RPI-7' } });
-  write(path.join(cfg.stateDir, 'vm-vm3.busy'), '');
+  write(path.join(cfg.toolsDir, '.vm-inventory.json'), { vm1: { Prism: '2.5.6.1' }, vm2: {}, VM3: {} });
+  write(path.join(cfg.stateDir, 'vm-leases.json'), { vm2: { ticket: 'RPI-7', since: '2026-12-29T08:00:00' } });
+  write(path.join(cfg.stateDir, 'vm-vm1.busy'), '');
+  write(path.join(cfg.stateDir, 'tickets', 'RPI-8.json'), { ticket: 'RPI-8', status: 'active', vm: 'vm3', repos: {} });
+  write(path.join(cfg.stateDir, 'tickets', 'RPI-9.json'), { ticket: 'RPI-9', status: 'done', vm: 'vm1', repos: {} });
   const vms = R.readVms(cfg).items;
   assert.deepEqual(vms.map(v => v.name), ['vm1', 'vm2', 'vm3']);
-  assert.deepEqual(vms.map(v => !!v.lease), [false, true, false]);
-  assert.deepEqual(vms.map(v => v.busy), [false, false, true]);
+  assert.deepEqual(vms.map(v => v.lease?.ticket ?? null), [null, 'RPI-7', null]);
+  assert.deepEqual(vms.map(v => v.busy), [false, false, false]);
+  assert.deepEqual(vms.map(v => v.assigned), [[], [], ['RPI-8']]);
 });
 
 test('CSV parser handles quotes, commas and doubled quotes', () => {

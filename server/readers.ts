@@ -77,17 +77,40 @@ export function readTickets(cfg: Config): Section<TicketView[]> {
 }
 
 // ---------------------------------------------------------------- lab VMs
-export interface VmView { name: string; inventory: Record<string, unknown>; lease: unknown; busy: boolean }
+export interface VmView {
+  name: string; inventory: Record<string, unknown>; lease: { ticket?: string; since?: string } | null;
+  busy: boolean; busySince?: string; assigned: string[];
+}
+
+// The .busy file is a mutex: it stays on disk, and a lab operation holds it open exclusively while it runs.
+function heldOpen(file: string): boolean {
+  try { fs.closeSync(fs.openSync(file, 'r+')); return false; }
+  catch (e: any) { return e?.code === 'EBUSY' || e?.code === 'EPERM' || e?.code === 'EACCES'; }
+}
 
 export function readVms(cfg: Config): Section<VmView[]> {
   const inv = readJson<Record<string, Record<string, unknown>>>(path.join(cfg.toolsDir, '.vm-inventory.json'));
-  const leases = readJson<Record<string, unknown>>(path.join(cfg.stateDir, 'vm-leases.json'));
-  const busy = new Set(fs.existsSync(cfg.stateDir)
-    ? fs.readdirSync(cfg.stateDir).map(f => /^vm-(.+)\.busy$/.exec(f)?.[1]).filter((x): x is string => !!x) : []);
-  const names = new Set([...Object.keys(inv.value ?? {}), ...Object.keys(leases.value ?? {}), ...busy]);
-  const items = [...names].sort().map(name => ({
-    name, inventory: inv.value?.[name] ?? {}, lease: leases.value?.[name] ?? null, busy: busy.has(name),
-  }));
+  const leases = readJson<Record<string, any>>(path.join(cfg.stateDir, 'vm-leases.json'));
+  const lease = (n: string) => Object.entries(leases.value ?? {}).find(([k]) => k.toLowerCase() === n)?.[1] ?? null;
+  const markers = new Map<string, string>();
+  if (fs.existsSync(cfg.stateDir)) for (const f of fs.readdirSync(cfg.stateDir)) {
+    const n = /^vm-(.+)\.busy$/i.exec(f)?.[1]; if (n) markers.set(n.toLowerCase(), path.join(cfg.stateDir, f));
+  }
+  // Active manifests that name a VM: the ticket plans to use it even before it takes the lease.
+  const assigned = new Map<string, string[]>();
+  for (const t of readTickets(cfg).items) {
+    if (!t.vm || t.status === 'done') continue;
+    const k = t.vm.toLowerCase(); assigned.set(k, [...(assigned.get(k) ?? []), t.ticket]);
+  }
+  const names = new Set([...Object.keys(inv.value ?? {}), ...Object.keys(leases.value ?? {})].map(n => n.toLowerCase()));
+  const items = [...names].sort().map(name => {
+    const marker = markers.get(name);
+    const busy = !!marker && heldOpen(marker);
+    return {
+      name, inventory: Object.entries(inv.value ?? {}).find(([k]) => k.toLowerCase() === name)?.[1] ?? {}, lease: lease(name), busy,
+      busySince: busy ? fs.statSync(marker!).mtime.toISOString() : undefined, assigned: assigned.get(name) ?? [],
+    };
+  });
   const error = [inv.error, leases.error].filter(Boolean).join('; ') || undefined;
   return { at: now(), items, error };
 }
