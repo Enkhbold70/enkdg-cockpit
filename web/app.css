@@ -298,3 +298,7 @@ button:active:not(:disabled) { transform: translateY(1px); }
 .tip-right { display: inline-flex; }
 .tip-right::after { right: auto; left: calc(100% + 8px); transform: translate(-3px, -50%); }
 .tip-right:hover::after { transform: translate(0, -50%); }
+/* Cards in one row share a height: content stacks from the top, the footer sits on the bottom edge. */
+.card { display: flex; flex-direction: column; justify-content: flex-start; }
+.card .tags { min-height: 26px; align-items: center; }
+.card .foot { margin-top: auto; align-items: center; min-height: 30px; padding-top: 4px; }
