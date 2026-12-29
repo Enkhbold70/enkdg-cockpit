@@ -113,7 +113,7 @@ test('ticket.close hosts /tickets finish only for a CI DONE ticket that is not r
   const { c, started, stateDir } = ctx();
   const queue = (status: string) => fs.writeFileSync(path.join(stateDir, 'ci-queue.json'), JSON.stringify([{ ticket: 'RPI-9', status }]));
   queue('READY');
-  await assert.rejects(runCommand(c, 'ticket.close', { ticket: 'RPI-9' }, true), /not CI DONE \(READY\)/);
+  await assert.rejects(runCommand(c, 'ticket.close', { ticket: 'RPI-9' }, true), /is CI READY; resume it/);
   queue('DONE');
   c.agents = () => ({ 'RPI-9': { pid: 7 } });
   await assert.rejects(runCommand(c, 'ticket.close', { ticket: 'RPI-9' }, true), /still running/);
@@ -140,6 +140,19 @@ test('review.approve runs /review-queue approve only for a queued approval', asy
   await runCommand(c, 'review.approve', { pr: 'rp-x#28' }, true);
   assert.equal(started[0].prompt, '/review-queue approve rp-x#28');
   assert.equal(started[0].permissionMode, 'auto');
+});
+
+test('ticket.close takes a ticket that never reached CI only after a day idle', async () => {
+  const { c, started, stateDir } = ctx();
+  fs.mkdirSync(path.join(stateDir, 'tickets'));
+  const file = path.join(stateDir, 'tickets', 'RPI-7.json');
+  fs.writeFileSync(file, JSON.stringify({ status: 'active', updated: new Date().toISOString() }));
+  await assert.rejects(runCommand(c, 'ticket.close', { ticket: 'RPI-7' }, true), /last 24 hours/);
+  const old = new Date(Date.now() - 3 * 86400_000);
+  fs.writeFileSync(file, JSON.stringify({ status: 'active', updated: old.toISOString() }));
+  fs.utimesSync(file, old, old);
+  await runCommand(c, 'ticket.close', { ticket: 'RPI-7' }, true);
+  assert.equal(started[0].prompt, '/tickets finish RPI-7');
 });
 
 test('a hosted close session ends once its turn is over and the manifest says done', () => {

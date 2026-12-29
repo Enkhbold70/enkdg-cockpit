@@ -103,7 +103,16 @@ export const COMMANDS: Record<string, Command> = {
       if (here) throw new Error(`${ticket} is already closing here; answer it under Sessions.`);
       const q = readJsonFile(path.join(ctx.cfg.stateDir, 'ci-queue.json'));
       const entry = [q ?? []].flat().find((e: any) => e?.ticket === ticket);
-      if (entry?.status !== 'DONE') throw new Error(`${ticket} is not CI DONE (${entry?.status ?? 'not in the CI queue'}); finish it first.`);
+      // CI DONE, or a ticket that never reached CI and has sat idle for a day (an abandoned run).
+      if (entry && entry.status !== 'DONE') throw new Error(`${ticket} is CI ${entry.status}; resume it, or close it once CI is DONE.`);
+      if (!entry) {
+        const file = path.join(ctx.cfg.stateDir, 'tickets', `${ticket}.json`);
+        const m = readJsonFile(file);
+        if (!m) throw new Error(`${ticket} has no readable manifest.`);
+        if (m.status !== 'active') throw new Error(`${ticket} is already ${m.status}.`);
+        const last = Math.max(Date.parse(m.updated ?? '') || 0, fs.statSync(file).mtimeMs);
+        if (Date.now() - last < 24 * 3600_000) throw new Error(`${ticket} is not in the CI queue and moved in the last 24 hours; resume it instead.`);
+      }
       // Hosted, not a terminal: the takeover question is answered in the cockpit, by you, and the
       // session is ended once the manifest says done (endClosedTickets).
       const prompt = `/tickets finish ${ticket}`;
