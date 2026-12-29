@@ -8,6 +8,7 @@ import { claudeExe, loadConfig, ROOT, run, tailLines } from './core.ts';
 import * as R from './readers.ts';
 import { SessionHost } from './sessions.ts';
 import { readSettings } from './settings.ts';
+import { ticketDetail } from './detail.ts';
 import { drainReviews, folders, readPending, reviewLock, runCommand } from './commands.ts';
 
 const cfg = loadConfig();
@@ -155,6 +156,10 @@ const server = http.createServer(async (req, res) => {
       } catch (e: any) {
         return json(res, 400, { error: e.message });
       }
+    }
+    const ticketMatch = /^\/api\/tickets\/([A-Z]+-\d+)$/.exec(url.pathname);
+    if (ticketMatch) {
+      try { return json(res, 200, ticketDetail(cfg, ticketMatch[1])); } catch (e: any) { return json(res, 404, { error: e.message }); }
     }
     const logMatch = /^\/api\/sessions\/([\w-]{36})\/log$/.exec(url.pathname);
     if (logMatch) {

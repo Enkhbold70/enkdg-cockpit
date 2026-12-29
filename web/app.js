@@ -195,7 +195,7 @@ function ticketCard(t, queue) {
   const idle = t.status === 'active' && (t.idleHours ?? 0) >= 24;
   const accent = t.status !== 'active' ? 'brand2' : idle ? 'amber' : 'brand';
   const qcls = q ? (q.status === 'FAILED' ? 'red' : q.actionable ? 'amber' : ['READY', 'DONE'].includes(q.status) ? 'green' : 'blue') : '';
-  return el('div', { class: 'card', style: `--accent: var(--${accent})` },
+  return el('div', { class: 'card clickable', style: `--accent: var(--${accent})`, 'data-ticket': t.ticket, title: 'Open progress and activity' },
     el('div', { class: 'head' }, el('span', { class: 'key' }, t.ticket), t.line ? pill(t.line.replace(/^Release\//, 'R/'), 'brand') : null,
       pill(idle ? 'idle' : t.status, t.status === 'active' ? (idle ? 'amber' : 'blue') : '')),
     el('div', { class: 'tags' },
@@ -582,6 +582,15 @@ async function command(id, params, confirmed) {
   return body;
 }
 $('prs-filter').addEventListener('input', e => { prQuery = e.target.value.trim().toLowerCase(); render(); });
+document.querySelector('#drawer .drawer-head .icon-btn').replaceChildren(icon('x'));
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-drawer-close]')) return closeDrawer();
+  const tab = e.target.closest('[data-drawer-tab]');
+  if (tab) { drawer.tab = tab.dataset.drawerTab; drawer.stick = true; $('drawer-body').scrollTop = 0; return renderDrawer(); }
+  const card = e.target.closest('.card[data-ticket]');
+  if (card && !e.target.closest('button, a, input, select, summary')) openTicket(card.dataset.ticket);
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && drawer.key) closeDrawer(); });
 $('settings-filter').addEventListener('input', e => { setQuery = e.target.value.trim().toLowerCase(); render(); });
 // Remember which folds are open so the 15 s refresh does not close them.
 document.addEventListener('toggle', e => {
@@ -775,6 +784,120 @@ function renderRepos() {
       r.ahead == null ? pill('no upstream') : pill(`↑${r.ahead} ↓${r.behind}`, r.behind ? 'blue' : '')))));
 }
 
+// ---------------------------------------------------------------- ticket drawer
+// Clicking a ticket card opens its stage timing, the session's live activity, the audit and the CI entry.
+const drawer = { key: null, tab: 'progress', data: null, error: null, timer: null, stick: true };
+const clock = iso => iso ? new Date(iso).toLocaleTimeString([], { timeZone: S?.timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }) : '';
+const mins = (a, b) => { const m = Math.max(0, Math.round((new Date(b || Date.now()) - new Date(a)) / 60000)); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
+
+async function loadDrawer() {
+  if (!drawer.key) return;
+  try {
+    const r = await fetch(`/api/tickets/${encodeURIComponent(drawer.key)}`, { cache: 'no-store' });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    drawer.data = j; drawer.error = null;
+  } catch (e) { drawer.error = e.message; }
+  renderDrawer();
+}
+function openTicket(key) {
+  const body = $('drawer-body');
+  Object.assign(drawer, { key, data: null, error: null, stick: true });
+  $('drawer').hidden = false; document.body.classList.add('drawer-open');
+  body.replaceChildren(skeleton(4));
+  clearInterval(drawer.timer);
+  drawer.timer = setInterval(loadDrawer, 5000);
+  loadDrawer();
+}
+function closeDrawer() {
+  clearInterval(drawer.timer); drawer.key = null;
+  $('drawer').hidden = true; document.body.classList.remove('drawer-open');
+}
+
+function renderDrawer() {
+  if (!drawer.key) return;
+  const d = drawer.data, t = (S.tickets?.items || []).find(x => x.ticket === drawer.key), a = agentOf(drawer.key);
+  fill('drawer-title', el('span', { class: 'key' }, drawer.key), t?.line ? pill(t.line.replace(/^Release\//, 'R/'), 'brand') : null,
+    a ? pill('running', 'green') : pill(t?.status || '…'));
+  fill('drawer-status', t ? runLine(t) : null, drawer.error ? el('div', { class: 'err' }, drawer.error) : null);
+  const run = d?.runs?.[0];
+  const tabs = [['progress', 'Progress', run ? `${run.rows.filter(r => r.status !== 'OPEN').length}/${run.rows.length}` : ''],
+    ['activity', 'Activity', d?.activity?.items?.length || ''], ['audit', 'Audit', ''], ['ci', 'CI', d?.ci?.status || '']];
+  fill('drawer-tabs', tabs.map(([id, label, n]) => el('button', { type: 'button', role: 'tab', class: `tab${drawer.tab === id ? ' on' : ''}`, 'data-drawer-tab': id },
+    label, n !== '' ? el('span', { class: 'n' }, String(n)) : null)));
+  if (!d) return;
+  const body = $('drawer-body');
+  const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
+  if (drawer.tab === 'progress') fill('drawer-body', progressTab(d));
+  else if (drawer.tab === 'activity') {
+    fill('drawer-body', activityTab(d));
+    if (drawer.stick || atBottom) body.scrollTop = body.scrollHeight;
+    drawer.stick = false;
+  } else if (drawer.tab === 'audit') fill('drawer-body', d.audit
+    ? [el('div', { class: 'muted small mono' }, d.audit.file, ` · updated ${ago(d.audit.updated)}`), el('pre', { class: 'log' }, d.audit.lines.join('\n'))]
+    : empty('No audit file yet.'));
+  else fill('drawer-body', d.ci ? ciTab(d.ci) : empty('Not in the CI queue.'));
+}
+
+// The state stream refreshes the header (running, stage); the body follows its own 5 s fetch.
+function renderDrawerHead() {
+  if (!drawer.key) return;
+  const t = (S.tickets?.items || []).find(x => x.ticket === drawer.key);
+  fill('drawer-status', t ? runLine(t) : null, drawer.error ? el('div', { class: 'err' }, drawer.error) : null);
+}
+
+function progressTab(d) {
+  if (!d.runs.length) return empty('No stage timing recorded yet.');
+  const table = run => el('table', { class: 'stages' },
+    el('thead', {}, el('tr', {}, ['Stage', 'Start', 'End', 'Took', 'Status'].map(h => el('th', {}, h)))),
+    el('tbody', {}, run.rows.map(r => {
+      const open = r.status === 'OPEN';
+      return el('tr', { class: open ? 'open' : r.status === 'FAIL' ? 'fail' : '' },
+        el('td', {}, open ? el('span', { class: 'dot green pulse' }) : null, r.stage),
+        el('td', { class: 'mono' }, clock(r.start)), el('td', { class: 'mono' }, open ? '…' : clock(r.end)),
+        el('td', {}, open ? `${mins(r.start)} so far` : r.execMin != null ? `${r.execMin} min${r.waitMin ? ` + wait ${r.waitMin}` : ''}` : ''),
+        el('td', {}, pill(r.status || '?', open ? 'blue' : r.status === 'PASS' ? 'green' : r.status === 'FAIL' ? 'red' : '')));
+    })));
+  const [cur, ...old] = d.runs;
+  const total = cur.rows.reduce((s, r) => s + (r.execMin || 0), 0);
+  return [
+    el('div', { class: 'muted small' }, `Run ${cur.id || ''} · ${cur.mode || 'start'} · started ${fmt(cur.started)} · ${mins(cur.started)} elapsed · ${total} min in closed stages`),
+    table(cur),
+    old.length ? el('details', { class: 'fold' }, el('summary', {}, icon('chevron'), `${old.length} earlier run${old.length > 1 ? 's' : ''}`),
+      old.map(r => [el('div', { class: 'muted small' }, `Run ${r.id || ''} · ${r.mode || 'start'} · ${fmt(r.started)}`), table(r)])) : null,
+  ];
+}
+
+const ACT = { text: ['msg', 'Claude'], tool: ['tool', ''], result: ['res', '↳'], error: ['err', '✗'], prompt: ['prompt', 'You'] };
+function activityTab(d) {
+  const act = d.activity;
+  if (act.error && !act.items.length) return empty(act.error);
+  return [
+    el('div', { class: 'muted small mono' }, act.file || '', act.updated ? ` · written ${ago(act.updated)}` : ''),
+    el('div', { class: 'feed' }, act.items.map(x => {
+      const [cls, who] = ACT[x.kind] || ['', ''];
+      return el('div', { class: `ev ${cls}${x.side ? ' side' : ''}` },
+        el('span', { class: 't mono' }, clock(x.at)),
+        el('span', { class: 'who' }, x.kind === 'tool' ? x.tool : who, x.side ? el('span', { class: 'sub-tag' }, 'subagent') : null),
+        el('span', { class: 'txt' }, x.text));
+    })),
+    el('div', { class: 'muted small' }, 'Read from the session transcript; refreshes every 5 s. Type replies in the session\'s own terminal window.'),
+  ];
+}
+
+function ciTab(c) {
+  const kv = (k, v) => v == null || v === '' ? null : el('div', { class: 'kv' }, el('span', { class: 'muted' }, k), el('span', {}, v));
+  const p = c.package || {};
+  return [
+    kv('Status', pill(c.status, c.status === 'FAILED' ? 'red' : ['READY', 'DONE'].includes(c.status) ? 'green' : 'blue')),
+    kv('Owner', c.owner), kv('Pull requests', (c.prs || []).join(', ')), kv('Line', c.line), kv('Base', c.base),
+    kv('Pushed', c.pushedAt && fmt(c.pushedAt)), kv('Queued', c.enqueuedAt && fmt(c.enqueuedAt)),
+    kv('Package build', p.number ? `#${p.number} · ${p.building ? 'building' : p.result || ''}` : null),
+    kv('Heads', (c.heads || []).join('\n')), kv('Reason', c.reason),
+    el('details', { class: 'fold' }, el('summary', {}, icon('chevron'), 'Raw entry'), el('pre', { class: 'log' }, JSON.stringify(c, null, 2))),
+  ];
+}
+
 // ---------------------------------------------------------------- settings (read-only)
 let setQuery = '';
 const openFolds = new Set(['paths', 'cockpit']);
@@ -829,7 +952,7 @@ function renderSettings() {
 function render() {
   if (!S) return;
   const d = derive();
-  for (const f of [renderNav, renderStatus, renderHeader, renderStats, renderNeeds, renderTickets, renderCi, renderPrs, renderSessions, renderSchedules, renderVms, renderRepos, renderSettings, renderForms]) {
+  for (const f of [renderNav, renderStatus, renderHeader, renderStats, renderNeeds, renderTickets, renderCi, renderPrs, renderSessions, renderSchedules, renderVms, renderRepos, renderSettings, renderForms, renderDrawerHead]) {
     try { f(d); } catch (e) { console.error(f.name, e); }
   }
   document.title = d.needs.length ? `(${d.needs.length}) Dev Cockpit` : 'Dev Cockpit';
