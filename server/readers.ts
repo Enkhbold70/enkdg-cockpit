@@ -15,7 +15,8 @@ export function readStop(cfg: Config) {
 
 // ---------------------------------------------------------------- CI queue + relay
 export const ACTIONABLE = ['PACKAGE_RUNNING', 'READY', 'FAILED', 'NO_RUN', 'INSTALLER_MISSING'];
-export const CLOSED = ['DONE', 'RELEASED'];
+// RELEASED is handed back to the ticket owner (resume it), so it stays open.
+export const CLOSED = ['DONE'];
 
 export interface QueueEntry {
   ticket: string; status: string; handledStatus?: string; prs?: string[]; line?: string; base?: string;

@@ -85,7 +85,7 @@ function derive() {
     // A ticket whose own session is running comes first; then the most recent activity (server order).
     active: tickets.filter(t => !isIdle(t)).sort((a, b) => Number(!!agentOf(b.ticket)) - Number(!!agentOf(a.ticket))),
     idle: tickets.filter(isIdle),
-    queueOpen: queue.filter(e => !['DONE', 'RELEASED'].includes(e.status)),
+    queueOpen: queue.filter(e => e.status !== 'DONE'),
     queueWaiting: queue.filter(e => e.actionable),
     prsMine, prsMe: prsMine.filter(p => p.WaitingOn === 'me'),
     vms, vmsFree: vms.filter(v => !v.lease && !v.busy && !(v.assigned || []).length),
@@ -211,7 +211,7 @@ function ticketCard(t, queue) {
   const q = queue.get(t.ticket), running = !!agentOf(t.ticket) || !!closingOf(t.ticket);
   const idle = t.status === 'active' && (t.idleHours ?? 0) >= 24;
   const accent = t.status !== 'active' ? 'brand2' : idle ? 'amber' : 'brand';
-  const qcls = q ? (q.status === 'FAILED' ? 'red' : q.actionable ? 'amber' : ['READY', 'DONE'].includes(q.status) ? 'green' : 'blue') : '';
+  const qcls = q ? (['FAILED', 'RELEASED'].includes(q.status) ? 'red' : q.actionable ? 'amber' : ['READY', 'DONE'].includes(q.status) ? 'green' : 'blue') : '';
   return el('div', { class: 'card clickable', style: `--accent: var(--${accent})`, 'data-ticket': t.ticket, title: 'Open progress and activity' },
     el('div', { class: 'head' }, el('span', { class: 'key' }, t.ticket), t.line ? pill(t.line.replace(/^Release\//, 'R/'), 'brand') : null,
       pill(idle ? 'idle' : t.status, t.status === 'active' ? (idle ? 'amber' : 'blue') : '')),
@@ -238,8 +238,9 @@ function nextStep(t, q, running) {
     : q.status === 'READY' ? (relayLive ? 'Package ready: the live /ci-relay will finish the handoff (build note, Pending QA).'
       : 'Package ready, but no /ci-relay is live: start it to finish the handoff (build note, Pending QA).')
     : q.status === 'FAILED' ? 'CI failed: resume the ticket to fix it.'
+    : q.status === 'RELEASED' ? `CI handed back to the ticket${q.reason ? ` (${q.reason.split(':')[0]})` : ''}: resume it.`
     : null;
-  return text ? el('div', { class: `next ${q.status === 'DONE' ? 'done' : q.status === 'FAILED' ? 'bad' : ''}` }, text) : null;
+  return text ? el('div', { class: `next ${q.status === 'DONE' ? 'done' : ['FAILED', 'RELEASED'].includes(q.status) ? 'bad' : ''}` }, text) : null;
 }
 function cardActions(t, q, running) {
   const closing = closingOf(t.ticket);
@@ -306,7 +307,7 @@ function dur(m) {
 }
 // Queued → build started → installer written → handed off, each with its time and the time spent in between.
 function ciTimes(e) {
-  const t = e.times || {}, closed = ['DONE', 'RELEASED'].includes(e.status);
+  const t = e.times || {}, closed = e.status === 'DONE';
   const cell = (label, at, note) => el('div', { class: 'tc' }, el('span', { class: 'muted small' }, label),
     el('b', {}, at ? fmt(at) : '—'), note ? el('span', { class: 'muted small' }, note) : null);
   return el('div', { class: 'ci-times' },
@@ -317,14 +318,22 @@ function ciTimes(e) {
     cell('Total', null, t.totalMin != null ? `${closed ? '' : 'so far '}${dur(t.totalMin)}` : ''));
 }
 // Your one-word OK for a queued approval, as a button.
-const approveBtn = pr => el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'review.approve', 'data-pr': pr,
+// An approve run for the PR that is live, or ended under a minute ago (before the queue file refreshes).
+const approving = pr => (S.sessions || []).find(s => s.subject === `approve:${pr}` && (s.live || Date.now() - Date.parse(s.updatedAt) < 60_000));
+const approveBtn = pr => {
+  const s = approving(pr);
+  if (s) return el('a', { href: '#sessions', 'data-log': s.id, 'data-goto': 'sessions' },
+    pill(s.live ? `Approving · ${ago(s.createdAt).replace(' ago', '')}` : s.status === 'failed' ? 'Approve failed · see log' : 'Approve run finished', s.status === 'failed' ? 'red' : 'blue'));
+  return approveButton(pr);
+};
+const approveButton = pr => el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'review.approve', 'data-pr': pr,
   'data-confirm': `Approve ${pr} on GitHub under your account?\n\nRuns /review-queue approve ${pr}: it posts the approval it drafted, pinned to the commit it reviewed. If new commits arrived since, the skill does not approve.` }, 'Approve');
 function buildState(b) { return !b ? '' : b.building ? 'run' : b.result === 'SUCCESS' ? 'done' : b.result ? 'fail' : 'run'; }
 function renderCi(d) {
   const sec = S.queue || { items: [] };
   $('ci-count').textContent = `${d.queueOpen.length} open`;
   if (!sec.items.length) return fill('ci-list', errLine(sec), empty('The CI queue is empty.'));
-  const firstClosed = sec.items.find(e => ['DONE', 'RELEASED'].includes(e.status));
+  const firstClosed = sec.items.find(e => e.status === 'DONE');
   fill('ci-list', errLine(sec), sec.items.flatMap(e => [e === firstClosed ? el('div', { class: 'divider muted small' }, 'Finished') : null, ciEntry(e)]));
 }
 function ciEntry(e) {
@@ -333,16 +342,19 @@ function ciEntry(e) {
     let pkg = e.package ? buildState(e.package) : e.status === 'PACKAGE_RUNNING' ? 'run' : '';
     if (e.status === 'FAILED' && check !== 'fail' && pkg !== 'fail') pkg = 'fail';
     const inst = e.installer?.path ? 'done' : e.status === 'INSTALLER_MISSING' ? 'fail' : '';
-    const hand = ['DONE', 'RELEASED'].includes(e.status) ? 'done' : e.actionable ? 'wait' : '';
-    const steps = [['Pushed', e.pushedAt ? 'done' : ''], ['Check', check], ['Package', pkg], ['Installer', inst], ['Handed off', hand]];
+    const hand = e.status === 'DONE' ? 'done' : e.status === 'RELEASED' ? 'fail' : e.actionable ? 'wait' : '';
+    const released = e.status === 'RELEASED';
+    const steps = [['Pushed', e.pushedAt ? 'done' : ''], ['Check', check], ['Package', pkg], ['Installer', inst], [released ? 'Released back' : 'Handed off', hand]];
     const b = e.package || e.check;
-    const cls = e.status === 'FAILED' ? 'red' : e.actionable ? 'amber' : e.status === 'DONE' ? 'green' : 'blue';
+    const cls = e.status === 'FAILED' || released ? 'red' : e.actionable ? 'amber' : e.status === 'DONE' ? 'green' : 'blue';
     return el('div', { class: 'ci' },
       el('div', { class: 'top' }, el('b', {}, e.ticket), (e.prs || []).map(p => pill(p)),
         b?.url ? el('a', { href: b.url }, `Build #${b.number ?? '?'}`) : null,
         e.installer?.version ? el('span', { class: 'muted small' }, e.installer.version.trim()) : null,
-        pill(e.actionable ? `${e.status} · waiting` : e.status, cls)),
+        pill(released ? 'RELEASED · resume the ticket' : e.actionable ? `${e.status} · waiting` : e.status, cls,
+          released ? 'The relay handed this entry back to the ticket; its own session must resume it.' : '')),
       el('div', { class: 'steps' }, steps.map(([label, st]) => el('div', { class: `step ${st}` }, el('span', { class: 'track' }), label))),
+      released && e.reason ? el('div', { class: 'next bad' }, `Why: ${e.reason}`) : null,
       ciTimes(e),
       el('div', { class: 'muted small' }, [e.pushedAt && `Pushed ${fmt(e.pushedAt)}`, e.lastChecked && `checked ${ago(e.lastChecked)}`, e.lastError].filter(Boolean).join(' · ')));
   }
@@ -429,7 +441,7 @@ function renderToReview(showReviewed) {
     const queuedOk = (S.reviews?.items?.approvals || []).find(x => x.pr === r.pr);
     if (r.enough) side = pill(`${r.devApprovals} approvals · enough`, 'green', 'Two developer approvals: no more review needed');
     // Reviewed already: the approval waits for your OK, so another review run would find nothing to do.
-    else if (queuedOk && !busy) side = [pill('Approval queued · your OK', 'amber',
+    else if (queuedOk && !busy) side = approving(r.pr) ? approveBtn(r.pr) : [pill('Approval queued · your OK', 'amber',
       `Reviewed at ${queuedOk.detail || 'its head'}. Another review run would post nothing.`), approveBtn(r.pr)];
     else if (qpos) side = [pill(`Queued #${qpos}`, 'blue', 'Starts when the running review finishes'),
       el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'review.unqueue', 'data-pr': r.pr }, 'Remove')];
