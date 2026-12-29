@@ -61,7 +61,8 @@ export const COMMANDS: Record<string, Command> = {
       if (last && Date.now() - last < 120_000) throw new Error(`${ticket} was opened ${Math.round((Date.now() - last) / 1000)} s ago; check its terminal tab.`);
       launched.set(ticket, Date.now());
       const file = path.join(ctx.cfg.toolsDir, 'Start-Ticket.ps1');
-      const r = await ctx.script!(file, [ticket, '-Launch', '-Prompt', prompt]);
+      // Its own window: a tab added to "the last window" can land behind another tab and look lost.
+      const r = await ctx.script!(file, [ticket, '-Launch', '-NewWindow', '-Prompt', prompt]);
       const out = `${r.out}\n${r.err}`.trim().split(/\r?\n/).slice(-6).join('\n');
       if (r.code) { launched.delete(ticket); throw new Error(`Start-Ticket failed: ${out}`); }
       return { ticket, prompt, output: out };

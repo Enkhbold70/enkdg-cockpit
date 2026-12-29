@@ -79,10 +79,10 @@ function refreshFiles() {
   state.modelChoices = cfg.modelChoices;
   state.defaultModel = (cfg.models.free ?? cfg.models.default).model;
 }
-type AsyncKey = 'repos' | 'schedules' | 'prs' | 'requests' | 'settings';
+type AsyncKey = 'repos' | 'schedules' | 'prs' | 'requests' | 'settings' | 'agents';
 const ASYNC: Record<AsyncKey, () => Promise<unknown>> = {
   repos: () => R.readRepos(cfg), schedules: () => R.readSchedules(cfg), prs: () => R.readPrs(cfg), requests: () => R.readReviewRequests(cfg),
-  settings: async () => readSettings(cfg),
+  settings: async () => readSettings(cfg), agents: () => R.readTicketAgents(cfg),
 };
 async function refreshAsync(key: AsyncKey) {
   if (busy.has(key)) return;
@@ -90,7 +90,7 @@ async function refreshAsync(key: AsyncKey) {
   try {
     state[key] = await ASYNC[key]();
   } catch (e: any) {
-    state[key] = { at: new Date().toISOString(), items: key === 'prs' ? {} : [], error: e.message };
+    state[key] = { at: new Date().toISOString(), items: key === 'prs' || key === 'agents' ? {} : [], error: e.message };
   } finally {
     busy.delete(key); publish();
   }
@@ -101,7 +101,7 @@ function snapshot() {
   try { refreshFiles(); } catch (e: any) { state.fileError = e.message; }
   state.sessions = host.sessions.map(s => ({ ...s, env: undefined, live: host.isLive(s) }));
   state.needs = R.needsMe({ ...(state as any), cfg });
-  state.refreshing = [...busy];
+  state.refreshing = [...busy].filter(k => k !== 'agents');   // a 15 s poll, not worth a banner
   return state;
 }
 function publish() {
@@ -189,6 +189,7 @@ server.listen(PORT, '127.0.0.1', () => {
   void refreshAsync('schedules'); setInterval(() => void refreshAsync('schedules'), s.schedules * 1000);
   void refreshAsync('prs'); setInterval(() => void refreshAsync('prs'), s.prs * 1000);
   void refreshAsync('requests'); setInterval(() => void refreshAsync('requests'), (s.reviews ?? 300) * 1000);
+  void refreshAsync('agents'); setInterval(() => void refreshAsync('agents'), s.files * 1000);
   void refreshAsync('settings'); setInterval(() => void refreshAsync('settings'), s.repos * 1000);
   setInterval(() => { for (const c of clients) c.write(': ping\n\n'); }, 25_000);
   setInterval(() => {

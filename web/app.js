@@ -175,8 +175,19 @@ function renderNeeds(d) {
     pill(n.area), n.url ? el('a', { href: n.url }, n.url.startsWith('#') ? 'View' : 'Open') : null)));
 }
 
+// The ticket's own Claude process (claude -n KEY), if one is running on this machine.
+const agentOf = key => S.agents?.items?.[key];
+function runLine(t) {
+  const a = agentOf(t.ticket), st = t.stage;
+  const stage = st ? `${st.name}${st.status === 'OPEN' ? '' : ` · ${st.status}`}${st.start && st.status === 'OPEN' ? ` · ${ago(st.start).replace(' ago', '')} in this stage` : ''}` : null;
+  if (a) return el('div', { class: 'run on' }, el('span', { class: 'dot green pulse' }),
+    el('span', {}, el('b', {}, 'Running'), ` · ${stage || 'starting'} · PID ${a.pid} · started ${ago(a.started)}`));
+  if (S.agents && !S.agents.error) return el('div', { class: 'run' }, el('span', { class: 'dot' }),
+    el('span', { class: 'muted' }, ['Not running', stage && `last stage: ${stage}`].filter(Boolean).join(' · ')));
+  return null;
+}
 function ticketCard(t, queue) {
-  const q = queue.get(t.ticket);
+  const q = queue.get(t.ticket), running = !!agentOf(t.ticket);
   const idle = t.status === 'active' && (t.idleHours ?? 0) >= 24;
   const accent = t.status !== 'active' ? 'brand2' : idle ? 'amber' : 'brand';
   const qcls = q ? (q.status === 'FAILED' ? 'red' : q.actionable ? 'amber' : ['READY', 'DONE'].includes(q.status) ? 'green' : 'blue') : '';
@@ -187,14 +198,16 @@ function ticketCard(t, queue) {
       t.repos.map(r => el('span', { class: 'branch', title: r.path }, el('span', { class: 'r' }, r.name), r.branch || '?')),
       t.vm ? pill(`VM ${t.vm}`, 'amber') : null, q ? pill(`CI ${q.status}`, qcls) : null),
     t.error ? el('div', { class: 'err' }, t.error) : null,
+    t.status === 'active' || running ? runLine(t) : null,
     t.audit?.last?.length ? el('div', { class: 'last', title: t.audit.last.join('\n') }, t.audit.last.at(-1)) : null,
     el('div', { class: 'foot' }, el('span', {}, `Updated ${ago(t.audit?.updated || t.updated)}`), t.idleHours != null ? el('span', {}, `idle ${t.idleHours} h`) : null,
-      t.status === 'active' ? el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'ticket.launch', 'data-ticket': t.ticket, 'data-resume': '1',
-        'data-confirm': `Open a terminal tab running:\n\n/ticket-work ${t.ticket} --resume\n\n` +
+      running ? pill('running', 'green', 'Its own session is working; Resume would start a second owner.')
+      : t.status === 'active' ? el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'ticket.launch', 'data-ticket': t.ticket, 'data-resume': '1',
+        'data-confirm': `Open a new terminal window running:\n\n/ticket-work ${t.ticket} --resume\n\n` +
           (t.idleHours != null && t.idleHours < 1 ? 'This ticket moved in the last hour: make sure its own session is not still running.\n' : '') +
           'It runs exactly as Start-Ticket.ps1 -Launch does.' }, 'Resume') : null));
 }
-// What each recent launch did: terminal tab, then the ticket's own manifest and audit as it starts working.
+// What each recent launch did: terminal window, then the ticket's own manifest and audit as it starts working.
 function renderLaunches() {
   const list = (S.launches || []).filter(l => Date.now() - new Date(l.at).getTime() < 24 * 3_600_000);
   if (!list.length) return fill('launches');
@@ -202,11 +215,14 @@ function renderLaunches() {
   fill('launches', el('div', { class: 'sub-head' }, 'Recent launches'), list.map(l => {
     const t = tickets.get(l.ticket);
     const moved = t && new Date(t.audit?.updated || t.updated || 0) > new Date(l.at);
-    const [cls, label] = !l.ok ? ['red', 'Failed'] : moved ? ['green', 'Working in its tab'] : ['blue pulse', 'Tab opened, waiting for the agent'];
+    const a = agentOf(l.ticket), mine = l.ok && a && new Date(a.started) >= new Date(new Date(l.at).getTime() - 60_000);
+    const [cls, label] = !l.ok ? ['red', 'Failed'] : mine ? ['green pulse', t?.stage ? `Running · ${t.stage.name}` : 'Running']
+      : S.agents && !S.agents.error && Date.now() - new Date(l.at).getTime() > 90_000 ? ['', 'Ended']
+      : moved ? ['green', 'Working in its window'] : ['blue pulse', 'Window opened, waiting for the agent'];
     return el('div', { class: 'item' }, el('span', { class: `dot ${cls}` }),
       el('div', { class: 'main-col' },
         el('div', { class: 'title' }, el('b', {}, l.ticket || '?'), ' ', el('code', {}, l.prompt || (l.resume ? '--resume' : ''))),
-        el('div', { class: 'sub' }, [fmt(l.at), l.error || (moved ? `last audit: ${t.audit?.last?.at(-1) || 'manifest updated'}` : 'Switch to the terminal tab titled with the ticket key.')].join(' · '))),
+        el('div', { class: 'sub' }, [fmt(l.at), l.error || (moved ? `last audit: ${t.audit?.last?.at(-1) || 'manifest updated'}` : 'Look for the new terminal window titled with the ticket key.'), mine && `PID ${a.pid}`].filter(Boolean).join(' · '))),
       el('div', { class: 'side-col' }, pill(label, cls.split(' ')[0])));
   }));
 }
@@ -590,7 +606,7 @@ document.addEventListener('click', async e => {
     toast(ds.cmd === 'review.run' ? (r.queued ? `Another review is running: ${ds.pr} is queued (#${r.position}).` : `Review of ${ds.pr} started.`)
       : ds.cmd === 'review.unqueue' ? `${ds.pr} removed from the queue.`
       : ds.cmd === 'review.cancel' ? `Review cancelled. Review lock ${r?.lock || 'none'}.`
-      : ds.cmd === 'ticket.launch' ? `Terminal tab opened: ${r.prompt}`
+      : ds.cmd === 'ticket.launch' ? `Terminal window opened: ${r.prompt}`
       : ds.cmd === 'session.send' ? 'Sent.' : 'Done.');
     if (ds.cmd === 'session.send') drafts.delete(ds.id);
     if (r?.session) openLogs.add(r.session);
@@ -653,10 +669,10 @@ $('ticket-form').addEventListener('submit', async e => {
   const f = e.currentTarget, submit = f.querySelector('[type=submit]');
   if (submit.disabled) return;
   previewTicket();
-  if (!window.confirm(`Open a terminal tab running:\n\n${$('ticket-preview').textContent}\n\nIt runs exactly as Start-Ticket.ps1 -Launch does.`)) return;
+  if (!window.confirm(`Open a new terminal window running:\n\n${$('ticket-preview').textContent}\n\nIt runs exactly as Start-Ticket.ps1 -Launch does.`)) return;
   try {
     const r = await busy(submit, () => command('ticket.launch', ticketForm(), true));
-    toast(`Terminal tab opened: ${r.prompt}`);
+    toast(`Terminal window opened: ${r.prompt}`);
     f.reset(); toggleForm('ticket-form', 'ticket-new', 'Run a ticket', 'ticket');
   } catch (err) { toast(err.message, true); }
 });

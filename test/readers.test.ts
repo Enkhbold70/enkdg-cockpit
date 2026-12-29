@@ -119,3 +119,18 @@ test('CSV parser handles quotes, commas and doubled quotes', () => {
   const rows = parseCsv('"a","b,c","d ""e"""\r\n"1","2","3"\r\n');
   assert.deepEqual(rows, [['a', 'b,c', 'd "e"'], ['1', '2', '3']]);
 });
+
+test('ticket stage comes from the latest timing run; agents are matched by session name', () => {
+  const { cfg, write } = fixture();
+  fs.mkdirSync(path.join(cfg.ticketLogs, 'timing'));
+  write(path.join(cfg.ticketLogs, 'timing', 'RPI-7.json'), { runs: [{ started: 'a', rows: [{ stage: 'old', status: 'PASS' }] },
+    { started: 'b', mode: 'resume', rows: [{ stage: '\u00c2\u00a75 Build', status: 'PASS' }, { stage: '\u00c2\u00a76 Commit', status: 'OPEN', start: 's' }] }] });
+  assert.deepEqual(R.readStage(cfg, 'RPI-7'), { name: '\u00a76 Commit', status: 'OPEN', start: 's', runStarted: 'b', mode: 'resume', done: 1, total: 2 });
+  assert.equal(R.readStage(cfg, 'RPI-8'), undefined);
+  const a = R.ticketAgents([
+    { pid: 1, started: '2026-01-01T00:00:00Z', cmd: 'claude.exe --model x -n RPI-7 "/ticket-work RPI-7 --resume"' },
+    { pid: 2, started: '2026-01-01T01:00:00Z', cmd: "claude -n 'rpi-7' '/ticket-work RPI-7'" },
+    { pid: 3, started: '2026-01-01T00:00:00Z', cmd: 'claude.exe -p --output-format stream-json' },
+  ]);
+  assert.deepEqual(a, { 'RPI-7': { pid: 2, started: '2026-01-01T01:00:00Z' } });
+});

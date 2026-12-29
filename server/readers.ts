@@ -47,6 +47,39 @@ export interface TicketView {
   ticket: string; status: string; line?: string; vm?: string | null; session?: string;
   created?: string; updated?: string; repos: { name: string; branch?: string; base?: string; path?: string }[];
   audit?: { updated: string; last: string[] }; idleHours?: number; error?: string;
+  stage?: { name: string; status: string; start?: string; runStarted?: string; mode?: string; done: number; total: number };
+}
+
+/** Where the latest /ticket-work run is, from TicketLogs\timing\<KEY>.json (Add-TimingRow.ps1). */
+export function readStage(cfg: Config, ticket: string): TicketView['stage'] | undefined {
+  const r = readJson<any>(path.join(cfg.ticketLogs, 'timing', `${ticket}.json`));
+  const run = r.value?.runs?.at(-1), rows: any[] = run?.rows ?? [];
+  const row = rows.at(-1);
+  if (!row) return undefined;
+  // The writer stores "§" as UTF-8 read back as ANSI ("Â§"); show it as written.
+  const name = String(row.stage ?? '').replace(/Â§/g, '§');
+  return { name, status: row.status ?? '', start: row.start, runStarted: run.started, mode: run.mode,
+    done: rows.filter(x => x.status && x.status !== 'OPEN').length, total: rows.length };
+}
+
+/** Claude processes that work a ticket: started as `claude -n RPI-n ...` by Start-Ticket's launcher. */
+export async function readTicketAgents(cfg: Config): Promise<Section<Record<string, { pid: number; started: string }>>> {
+  const ps = "Get-CimInstance Win32_Process -Filter \"Name='claude.exe'\" | ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; started = $_.CreationDate.ToUniversalTime().ToString('o'); cmd = $_.CommandLine } } | ConvertTo-Json -Compress";
+  const r = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeoutMs: 30_000 });
+  if (r.code) return { at: now(), items: {}, error: `process list: ${(r.err || r.out).trim().slice(0, 200)}` };
+  return { at: now(), items: ticketAgents(r.out.trim() ? [JSON.parse(r.out)].flat() : []) };
+}
+
+/** Newest process per ticket key; the key comes from the session name (-n). */
+export function ticketAgents(list: { pid: number; started: string; cmd: string }[]) {
+  const items: Record<string, { pid: number; started: string }> = {};
+  for (const p of list) {
+    const m = /\s-n\s+'?"?([A-Z]+-\d+)\b/i.exec(p.cmd ?? '');
+    if (!m) continue;
+    const key = m[1].toUpperCase();
+    if (!items[key] || items[key].started < p.started) items[key] = { pid: p.pid, started: p.started };
+  }
+  return items;
 }
 
 export function readTickets(cfg: Config): Section<TicketView[]> {
@@ -68,6 +101,7 @@ export function readTickets(cfg: Config): Section<TicketView[]> {
       const st = fs.statSync(audit);
       v.audit = { updated: st.mtime.toISOString(), last: tailLines(audit, 3) };
     }
+    v.stage = readStage(cfg, v.ticket);
     const last = Math.max(Date.parse(v.updated ?? '') || 0, Date.parse(v.audit?.updated ?? '') || 0);
     if (last) v.idleHours = Math.round((Date.now() - last) / 3_600_000);
     items.push(v);

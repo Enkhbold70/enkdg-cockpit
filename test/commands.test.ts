@@ -95,7 +95,7 @@ test('ticket.launch runs Start-Ticket -Launch with the prompt; refused under STO
   const r: any = await runCommand(c, 'ticket.launch', { ticket: 'RPI-9', line: '2.5.6', repos: ['server'] }, true);
   assert.equal(r.prompt, '/ticket-work RPI-9 2.5.6 server');
   assert.match(scripts[0].file, /Start-Ticket\.ps1$/);
-  assert.deepEqual(scripts[0].args, ['RPI-9', '-Launch', '-Prompt', '/ticket-work RPI-9 2.5.6 server']);
+  assert.deepEqual(scripts[0].args, ['RPI-9', '-Launch', '-NewWindow', '-Prompt', '/ticket-work RPI-9 2.5.6 server']);
   await assert.rejects(runCommand(c, 'ticket.launch', { ticket: 'RPI-9' }, false), /confirmation/);
   fs.writeFileSync(path.join(stateDir, 'bugfix-agent.STOP'), '');
   await assert.rejects(runCommand(c, 'ticket.launch', { ticket: 'RPI-9' }, true), /STOP/);
