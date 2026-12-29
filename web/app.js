@@ -989,6 +989,8 @@ function renderVmDrawer() {
   else if (drawer.tab === 'operations') fill('drawer-body', vmOps(d.operations));
   else fill('drawer-body', vmCheckpoints(h));
 }
+// Inventory bitness is "x64", "x86" or a number.
+const bits = b => !b ? '' : /^\d+$/.test(String(b)) ? `${b}-bit` : String(b);
 function vmOverview(v, owner, others) {
   const i = v.inventory || {};
   const row = (k, ...val) => el('tr', {}, el('th', {}, k), el('td', {}, ...val));
@@ -1004,10 +1006,10 @@ function vmOverview(v, owner, others) {
         el('div', { class: 'muted small' }, 'Ticket manifests that still name this VM. Not a lease; closing those tickets clears it.')) : null)),
     el('h4', {}, 'Inventory'),
     el('table', { class: 'stages kvt' }, el('tbody', {},
-      row('Prism', i.Prism || 'not installed', i.PrismSvc ? el('span', { class: 'muted' }, ` · service ${i.PrismSvc}`) : null),
+      row('Prism', i.Prism || 'not installed', i.PrismSvc ? el('span', { class: 'muted' }, ` · ${i.PrismSvc} services`) : null),
       i.TTK ? row('TTK', String(i.TTK)) : null,
-      i.OracleDb ? row('Oracle', `${i.OracleDb}${i.OracleDbBits ? ` (${i.OracleDbBits}-bit)` : ''}${i.OracleCli ? ` · client ${i.OracleCli}${i.OracleCliBits ? ` ${i.OracleCliBits}-bit` : ''}` : ''}`) : null,
-      i.MySql ? row('MySQL', `${i.MySql}${i.MySqlBits ? ` (${i.MySqlBits}-bit)` : ''}`) : null,
+      i.OracleDb ? row('Oracle', `${i.OracleDb}${i.OracleDbBits ? ` (${bits(i.OracleDbBits)})` : ''}${i.OracleCli ? ` · client ${i.OracleCli} ${bits(i.OracleCliBits)}` : ''}`) : null,
+      i.MySql ? row('MySQL', `${i.MySql}${i.MySqlBits ? ` (${bits(i.MySqlBits)})` : ''}`) : null,
       row('Machine', [i.OS, i.Cpu && `${i.Cpu} CPU`, i.MemGB && `${i.MemGB} GB RAM`].filter(Boolean).join(' · ') || '—'),
       row('Disk', i.DiskGB ? `${i.FreeGB} GB free of ${i.DiskGB} GB` : '—'),
       row('Probed', i.Probed ? `${fmt(i.Probed)} (${ago(i.Probed)})` : 'never'))),
