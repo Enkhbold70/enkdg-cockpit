@@ -32,6 +32,8 @@ function notStopped(ctx: Ctx) {
 }
 const model = (ctx: Ctx, kind: string) => ctx.cfg.models[kind] ?? ctx.cfg.models.default;
 
+const launched = new Map<string, number>();
+
 /** The /ticket-work prompt exactly as a terminal would type it. */
 export function ticketPrompt(p: Params): { ticket: string; prompt: string } {
   const ticket = ticketKey(p);
@@ -54,10 +56,14 @@ export const COMMANDS: Record<string, Command> = {
     async run(ctx, p) {
       notStopped(ctx);
       const { ticket, prompt } = ticketPrompt(p);
+      // A double click must not open two owners for one ticket.
+      const last = launched.get(ticket);
+      if (last && Date.now() - last < 120_000) throw new Error(`${ticket} was opened ${Math.round((Date.now() - last) / 1000)} s ago; check its terminal tab.`);
+      launched.set(ticket, Date.now());
       const file = path.join(ctx.cfg.toolsDir, 'Start-Ticket.ps1');
       const r = await ctx.script!(file, [ticket, '-Launch', '-Prompt', prompt]);
       const out = `${r.out}\n${r.err}`.trim().split(/\r?\n/).slice(-6).join('\n');
-      if (r.code) throw new Error(`Start-Ticket failed: ${out}`);
+      if (r.code) { launched.delete(ticket); throw new Error(`Start-Ticket failed: ${out}`); }
       return { ticket, prompt, output: out };
     },
   },

@@ -65,6 +65,12 @@ function ago(v) {
   return `${Math.round(m / 1440)} d ago`;
 }
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+/** "opened Dec 10, 2:03 PM (19 d)" in the configured time zone; '' when unknown. */
+function opened(iso) {
+  if (!iso) return '';
+  const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
+  return `opened ${fmt(iso)}${days >= 1 ? ` (${days} d)` : ''}`;
+}
 
 // ---------------------------------------------------------------- derived data
 function derive() {
@@ -186,7 +192,25 @@ function ticketCard(t, queue) {
           (t.idleHours != null && t.idleHours < 1 ? 'This ticket moved in the last hour: make sure its own session is not still running.\n' : '') +
           'It runs exactly as Start-Ticket.ps1 -Launch does.' }, 'Resume') : null));
 }
+// What each recent launch did: terminal tab, then the ticket's own manifest and audit as it starts working.
+function renderLaunches() {
+  const list = (S.launches || []).filter(l => Date.now() - new Date(l.at).getTime() < 24 * 3_600_000);
+  if (!list.length) return fill('launches');
+  const tickets = new Map((S.tickets?.items || []).map(t => [t.ticket, t]));
+  fill('launches', el('div', { class: 'sub-head' }, 'Recent launches'), list.map(l => {
+    const t = tickets.get(l.ticket);
+    const moved = t && new Date(t.audit?.updated || t.updated || 0) > new Date(l.at);
+    const [cls, label] = !l.ok ? ['red', 'Failed'] : moved ? ['green', 'Working in its tab'] : ['blue pulse', 'Tab opened, waiting for the agent'];
+    return el('div', { class: 'item' }, el('span', { class: `dot ${cls}` }),
+      el('div', { class: 'main-col' },
+        el('div', { class: 'title' }, el('b', {}, l.ticket || '?'), ' ', el('code', {}, l.prompt || (l.resume ? '--resume' : ''))),
+        el('div', { class: 'sub' }, [fmt(l.at), l.error || (moved ? `last audit: ${t.audit?.last?.at(-1) || 'manifest updated'}` : 'Switch to the terminal tab titled with the ticket key.')].join(' · '))),
+      el('div', { class: 'side-col' }, pill(label, cls.split(' ')[0])));
+  }));
+}
+
 function renderTickets(d) {
+  renderLaunches();
   const sec = S.tickets || { items: [] };
   const queue = new Map((S.queue?.items || []).map(e => [e.ticket, e]));
   $('tickets-count').textContent = `${d.active.length} active · ${sec.items.length} total`;
@@ -301,8 +325,9 @@ function renderToReview() {
     return el('div', { class: 'item', title: stateLabel }, el('span', { class: `dot ${dotCls}`, title: stateLabel, 'aria-label': stateLabel }),
       el('div', { class: 'main-col' },
         el('div', { class: 'title', title: r.title }, el('a', { href: r.url }, r.pr), ' ', r.title.replace(/^RPI-\d+:\s*/i, '')),
-        el('div', { class: 'sub' }, [r.author, `updated ${ago(r.updatedAt)}`, `${r.devApprovals}/${need} dev approvals`, approvals,
+        el('div', { class: 'sub' }, [r.author, opened(r.createdAt), `updated ${ago(r.updatedAt)}`, `${r.devApprovals}/${need} dev approvals`, approvals,
           r.changesBy.length && `changes requested by ${r.changesBy.join(', ')}`,
+          r.commentedBy?.length && `commented by ${r.commentedBy.join(', ')} (not an approval)`,
           dismissed(r) ? `my review of ${fmt(r.myLast.at)} was dismissed when new commits were pushed`
             : mine && (atHead ? `my review: ${vLabel}` : `my ${vLabel} was on an older commit`)].filter(Boolean).join(' · ')),
         busy ? progress(busy) : null),
@@ -317,7 +342,7 @@ function renderToReview() {
     return el('div', { class: 'item' }, el('span', { class: `dot ${PR_STATE[prState(r)][0]}` }),
       el('div', { class: 'main-col' },
         el('div', { class: 'title', title: r.title }, el('a', { href: r.url }, r.pr), ' ', r.title.replace(/^RPI-\d+:\s*/i, '')),
-        el('div', { class: 'sub' }, [r.author, `head ${r.head.slice(0, 8)}`, m.at ? `reviewed ${ago(m.at)}` : run && `reviewed ${ago(run.updatedAt)}`,
+        el('div', { class: 'sub' }, [r.author, opened(r.createdAt), `head ${r.head.slice(0, 8)}`, m.at ? `reviewed ${ago(m.at)}` : run && `reviewed ${ago(run.updatedAt)}`,
           run?.costUsd && `$${run.costUsd.toFixed(2)}`, `${r.devApprovals}/${need} dev approvals`].filter(Boolean).join(' · '))),
       el('div', { class: 'side-col' }, m.url ? el('a', { href: m.url, class: 'small' }, 'open') : null,
         run ? el('button', { type: 'button', class: 'ghost sm', 'data-log': run.id, 'data-goto': 'sessions' }, 'Log') : null, pill(label, cls)));
@@ -347,7 +372,7 @@ function renderMine() {
     return el('div', { class: 'item' }, dot(p.WaitingOn === 'me' ? 'amber' : 'green'),
       el('div', { class: 'main-col' },
         el('div', { class: 'title', title: p.Title || '' }, p.Url ? el('a', { href: p.Url }, p.PR) : p.PR, ' ', p.Title ? p.Title.replace(/^RPI-\d+:\s*/, '') : ''),
-        el('div', { class: 'sub' }, [p.Next || p.Action, p.IdleDays != null && `idle ${p.IdleDays} d`].filter(Boolean).join(' · '))),
+        el('div', { class: 'sub' }, [opened(S.requests?.opened?.[p.PR]), p.Base, p.Next || p.Action, p.IdleDays != null && `idle ${p.IdleDays} d`].filter(Boolean).join(' · '))),
       el('div', { class: 'side-col' }, ci));
   };
   kids.push(list.map(row));
@@ -474,8 +499,33 @@ async function loadLog(id) {
 // ---------------------------------------------------------------- commands
 function toast(text, bad) {
   const t = $('toast');
-  t.textContent = text; t.className = `toast${bad ? ' bad' : ''}`; t.hidden = false;
-  clearTimeout(toast.timer); toast.timer = setTimeout(() => { t.hidden = true; }, 6000);
+  t.replaceChildren(icon(bad ? 'x' : 'check'), el('span', {}, text));
+  t.className = `toast show${bad ? ' bad' : ''}`; t.hidden = false;
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => { t.classList.remove('show'); setTimeout(() => { t.hidden = true; }, 250); }, bad ? 8000 : 5000);
+}
+
+// Clicked command buttons show a spinner until the server answers; the state survives re-renders.
+const pending = new Set();
+const cmdKey = ds => `${ds.cmd}:${ds.id || ds.pr || ds.ticket || ''}`;
+function applyPending() {
+  for (const b of document.querySelectorAll('button[data-cmd]')) {
+    const on = pending.has(cmdKey(b.dataset));
+    b.disabled = on;
+    b.classList.toggle('busy', on);
+    if (on && !b.querySelector('.spin')) b.prepend(el('span', { class: 'spin', 'aria-hidden': 'true' }));
+  }
+}
+async function busy(button, fn) {
+  const key = button.dataset.cmd ? cmdKey(button.dataset) : null;
+  const label = [...button.childNodes];
+  if (key) pending.add(key);
+  button.disabled = true; button.classList.add('busy'); button.prepend(el('span', { class: 'spin', 'aria-hidden': 'true' }));
+  try { return await fn(); }
+  finally {
+    if (key) pending.delete(key);
+    button.disabled = false; button.classList.remove('busy'); button.replaceChildren(...label);
+    applyPending();
+  }
 }
 async function command(id, params, confirmed) {
   const r = await fetch('/api/command', {
@@ -506,9 +556,9 @@ document.addEventListener('click', async e => {
     : ds.cmd.startsWith('stop.') ? {}
     : { id: ds.id };
   if (ds.cmd === 'session.send' && !params.text.trim()) return toast('Write a message first.', true);
-  b.disabled = true;
+  if (pending.has(cmdKey(ds))) return;
   try {
-    const r = await command(ds.cmd, params, !!ds.confirm);
+    const r = await busy(b, () => command(ds.cmd, params, !!ds.confirm));
     toast(ds.cmd === 'review.run' ? (r.queued ? `Another review is running: ${ds.pr} is queued (#${r.position}).` : `Review of ${ds.pr} started.`)
       : ds.cmd === 'review.unqueue' ? `${ds.pr} removed from the queue.`
       : ds.cmd === 'review.cancel' ? `Review cancelled. Review lock ${r?.lock || 'none'}.`
@@ -516,7 +566,7 @@ document.addEventListener('click', async e => {
       : ds.cmd === 'session.send' ? 'Sent.' : 'Done.');
     if (ds.cmd === 'session.send') drafts.delete(ds.id);
     if (r?.session) openLogs.add(r.session);
-  } catch (err) { toast(err.message, true); b.disabled = false; }
+  } catch (err) { toast(err.message, true); }
 });
 
 // ---------------------------------------------------------------- forms (static HTML; only option lists are filled)
@@ -558,30 +608,42 @@ function previewTicket() {
   const p = ticketForm(), key = /^\d+$/.test(p.ticket) ? `RPI-${p.ticket}` : p.ticket.toUpperCase() || 'RPI-…';
   $('ticket-preview').textContent = ['/ticket-work', key, p.line, p.repos.join(','), p.vm, p.dry && '--dry', p.waitCi && '--wait-ci'].filter(Boolean).join(' ');
 }
-$('ticket-new').addEventListener('click', () => { $('ticket-form').hidden = false; previewTicket(); $('ticket-form').elements.namedItem('ticket').focus(); });
-$('ticket-cancel').addEventListener('click', () => { $('ticket-form').hidden = true; });
+// The header button opens and closes its form, and says which state it is in.
+function toggleForm(formId, buttonId, openLabel, focusName) {
+  const f = $(formId), b = $(buttonId), open = f.hidden;
+  f.hidden = !open;
+  b.textContent = open ? 'Close' : openLabel;
+  b.classList.toggle('primary', !open); b.classList.toggle('ghost', open);
+  b.setAttribute('aria-expanded', String(open));
+  if (open) { f.classList.remove('flash'); void f.offsetWidth; f.classList.add('flash'); f.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); f.elements.namedItem(focusName).focus(); }
+}
+$('ticket-new').addEventListener('click', () => { toggleForm('ticket-form', 'ticket-new', 'Run a ticket', 'ticket'); previewTicket(); });
+$('ticket-cancel').addEventListener('click', () => toggleForm('ticket-form', 'ticket-new', 'Run a ticket', 'ticket'));
 $('ticket-form').addEventListener('input', previewTicket);
 $('ticket-form').addEventListener('submit', async e => {
   e.preventDefault();
+  const f = e.currentTarget, submit = f.querySelector('[type=submit]');
+  if (submit.disabled) return;
   previewTicket();
   if (!window.confirm(`Open a terminal tab running:\n\n${$('ticket-preview').textContent}\n\nIt runs exactly as Start-Ticket.ps1 -Launch does.`)) return;
   try {
-    const r = await command('ticket.launch', ticketForm(), true);
+    const r = await busy(submit, () => command('ticket.launch', ticketForm(), true));
     toast(`Terminal tab opened: ${r.prompt}`);
-    $('ticket-form').reset(); $('ticket-form').hidden = true;
+    f.reset(); toggleForm('ticket-form', 'ticket-new', 'Run a ticket', 'ticket');
   } catch (err) { toast(err.message, true); }
 });
 
-$('session-new').addEventListener('click', () => { $('session-form').hidden = false; $('session-form').elements.namedItem('title').focus(); });
-$('session-cancel').addEventListener('click', () => { $('session-form').hidden = true; });
+$('session-new').addEventListener('click', () => toggleForm('session-form', 'session-new', 'New session', 'title'));
+$('session-cancel').addEventListener('click', () => toggleForm('session-form', 'session-new', 'New session', 'title'));
 $('session-form').addEventListener('submit', async e => {
   e.preventDefault();
-  const fd = new FormData(e.currentTarget);
+  const f = e.currentTarget, submit = f.querySelector('[type=submit]');
+  if (submit.disabled) return;
   try {
-    const r = await command('session.free', Object.fromEntries(fd.entries()), false);
+    const r = await busy(submit, () => command('session.free', Object.fromEntries(new FormData(f).entries()), false));
     openLogs.add(r.session);
-    e.currentTarget.reset(); e.currentTarget.hidden = true;
-    toast('Session started.');
+    f.reset(); toggleForm('session-form', 'session-new', 'New session', 'title');
+    toast('Session started. Its progress is below.');
   } catch (err) { toast(err.message, true); }
 });
 
@@ -660,6 +722,7 @@ function render() {
     try { f(d); } catch (e) { console.error(f.name, e); }
   }
   document.title = d.needs.length ? `(${d.needs.length}) Dev Cockpit` : 'Dev Cockpit';
+  applyPending();
   notifySessions();
 }
 

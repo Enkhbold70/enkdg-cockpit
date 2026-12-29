@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { claudeExe, loadConfig, ROOT, run } from './core.ts';
+import { claudeExe, loadConfig, ROOT, run, tailLines } from './core.ts';
 import * as R from './readers.ts';
 import { SessionHost } from './sessions.ts';
 import { drainReviews, folders, readPending, reviewLock, runCommand } from './commands.ts';
@@ -26,6 +26,22 @@ const restored = Object.fromEntries(Object.entries({
   ...registryEnv('HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'), ...registryEnv('HKCU\\Environment'),
 }).filter(([k]) => LEAK.test(k)));
 const baseEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !LEAK.test(k))), ...restored });
+
+/** The last ticket launches from the action log, newest first, so the Tickets view can show what happened. */
+function recentLaunches() {
+  const file = path.join(DATA, 'actions.jsonl');
+  if (!fs.existsSync(file)) return [];
+  const out: unknown[] = [];
+  for (const line of tailLines(file, 400, 262_144).reverse()) {
+    try {
+      const a = JSON.parse(line);
+      if (a.id !== 'ticket.launch') continue;
+      out.push({ at: a.at, ok: a.ok, ticket: a.params?.ticket, resume: a.params?.resume === true, prompt: a.detail?.prompt, output: a.detail?.output, error: a.ok ? undefined : a.detail });
+      if (out.length >= 5) break;
+    } catch { /* a torn line is skipped */ }
+  }
+  return out;
+}
 
 const script = (file: string, args: string[]) =>
   run('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file, ...args],
@@ -58,6 +74,7 @@ function refreshFiles() {
   state.folders = folders(cfg);
   state.reviewLock = reviewLock(cfg);
   state.reviewPending = readPending(DATA);
+  state.launches = recentLaunches();
   state.modelChoices = cfg.modelChoices;
   state.defaultModel = (cfg.models.free ?? cfg.models.default).model;
 }

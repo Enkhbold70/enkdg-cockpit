@@ -234,15 +234,15 @@ export function readReviewQueue(cfg: Config): Section<ReviewQueueView> {
 
 // ---------------------------------------------------------------- open review requests with their approvals
 export interface ReviewRequest {
-  pr: string; repo: string; number: number; title: string; url: string; author: string; head: string; updatedAt: string;
-  approvedBy: string[]; changesBy: string[]; devApprovals: number; enough: boolean;
+  pr: string; repo: string; number: number; title: string; url: string; author: string; head: string; createdAt: string; updatedAt: string;
+  approvedBy: string[]; changesBy: string[]; commentedBy: string[]; devApprovals: number; enough: boolean;
   /** My latest review on GitHub, dismissed ones included (a push dismisses stale approvals). */
   myLast?: { state: string; at: string; commit: string };
 }
 
 const REQUESTS_QUERY = `query($q: String!) { viewer { login }
   search(query: $q, type: ISSUE, first: 50) { nodes { ... on PullRequest {
-    number title url isDraft headRefOid updatedAt author { login } repository { name owner { login } }
+    number title url isDraft headRefOid createdAt updatedAt author { login } repository { name owner { login } }
     latestOpinionatedReviews(first: 50) { nodes { state author { login } } }
     reviews(last: 100) { nodes { state submittedAt author { login } commit { oid } } } } } } }`;
 
@@ -264,14 +264,18 @@ async function developers(cfg: Config): Promise<Set<string> | null> {
   return teamCache.members;
 }
 
-export async function readReviewRequests(cfg: Config): Promise<Section<ReviewRequest[]>> {
+export async function readReviewRequests(cfg: Config): Promise<Section<ReviewRequest[]> & { opened?: Record<string, string> }> {
   try {
     // GitHub drops my review request once I review, so open PRs I reviewed are read too.
-    const [res, reviewedRes, devs] = await Promise.all([
+    const [res, reviewedRes, mineRes, devs] = await Promise.all([
       gh(cfg, ['api', 'graphql', '-f', `query=${REQUESTS_QUERY}`, '-f', 'q=is:pr is:open review-requested:@me archived:false']),
       gh(cfg, ['api', 'graphql', '-f', `query=${REQUESTS_QUERY}`, '-f', 'q=is:pr is:open reviewed-by:@me -author:@me archived:false']),
+      gh(cfg, ['api', 'graphql', '-f', `query=${REQUESTS_QUERY}`, '-f', 'q=is:pr is:open author:@me archived:false']),
       developers(cfg),
     ]);
+    // Opened time of my own PRs, which the Mine tab (Get-PrStatus) does not carry.
+    const opened: Record<string, string> = {};
+    for (const n of mineRes.data?.search?.nodes ?? []) if (n?.number) opened[`${n.repository.name}#${n.number}`] = n.createdAt;
     const items: ReviewRequest[] = [];
     const seen = new Set<string>();
     for (const n of [...(res.data?.search?.nodes ?? []), ...(reviewedRes.data?.search?.nodes ?? [])]) {
@@ -286,15 +290,20 @@ export async function readReviewRequests(cfg: Config): Promise<Section<ReviewReq
       const devApprovals = approvedBy.filter(l => !devs || devs.has(l.toLowerCase())).length;
       const me = res.data?.viewer?.login;
       const my = (n.reviews?.nodes ?? []).filter((x: any) => x.author?.login === me && x.state !== 'PENDING').pop();
+      // A comment-only review is not an approval; name it so a "0/2" row is not read as a dismissed approval.
+      const opinion = new Set(reviews.map(r => r.author?.login));
+      const commentedBy = [...new Set<string>((n.reviews?.nodes ?? [])
+        .filter((x: any) => x.state === 'COMMENTED' && x.author?.login && x.author.login !== author && x.author.login !== me && !opinion.has(x.author.login))
+        .map((x: any) => x.author.login))];
       items.push({
         pr: `${n.repository.name}#${n.number}`, repo: `${n.repository.owner.login}/${n.repository.name}`, number: n.number,
-        title: n.title, url: n.url, author, head: n.headRefOid, updatedAt: n.updatedAt,
-        approvedBy, changesBy: by('CHANGES_REQUESTED'), devApprovals, enough: devApprovals >= cfg.reviewApprovalsEnough,
+        title: n.title, url: n.url, author, head: n.headRefOid, createdAt: n.createdAt, updatedAt: n.updatedAt,
+        approvedBy, changesBy: by('CHANGES_REQUESTED'), commentedBy, devApprovals, enough: devApprovals >= cfg.reviewApprovalsEnough,
         myLast: my ? { state: my.state, at: my.submittedAt, commit: my.commit?.oid ?? '' } : undefined,
       });
     }
     items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    return { at: now(), items };
+    return { at: now(), items, opened };
   } catch (e: any) {
     return { at: now(), items: [], error: e.message };
   }

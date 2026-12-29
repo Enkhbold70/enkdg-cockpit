@@ -253,3 +253,21 @@ button.danger { color: var(--red); }
 .composer { display: flex; gap: 8px; align-items: flex-end; }
 .composer textarea { flex: 1; resize: vertical; min-height: 38px; }
 #stop-toggle { width: 100%; justify-content: flex-start; }
+
+/* click feedback */
+.spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; display: inline-block; animation: spin .7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+button.busy { cursor: progress; opacity: .8; }
+button:active:not(:disabled) { transform: translateY(1px); }
+.form.flash { animation: flash .9s ease-out; }
+@keyframes flash { from { box-shadow: 0 0 0 3px var(--brand); } to { box-shadow: 0 0 0 0 transparent; } }
+
+/* toast: top centre, slides in */
+.toast { top: 18px; bottom: auto; right: auto; left: 50%; transform: translate(-50%, -12px); opacity: 0;
+  display: flex; align-items: center; gap: 10px; font-weight: 500; border-width: 0 0 0 4px; border-color: var(--green);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .18); transition: opacity .2s, transform .2s; }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+.toast .i { color: var(--green); width: 18px; height: 18px; flex: none; }
+.toast.bad { border-color: var(--red); color: var(--text); }
+.toast.bad .i { color: var(--red); }
+@media (prefers-reduced-motion: reduce) { .toast, .form.flash, .spin { transition: none; animation: none; } }
