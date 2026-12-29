@@ -12,15 +12,31 @@ export interface Config {
   toolsDir: string;
   ticketLogs: string;
   repos: Record<string, string>;
-  scheduledTasks: string[];
-  refreshSeconds: { files: number; repos: number; schedules: number; prs: number };
+  scheduledTasks: (string | { task: string; label?: string; view?: string })[];
+  refreshSeconds: { files: number; repos: number; schedules: number; prs: number; reviews?: number };
   relayStaleMinutes: number;
   ticketIdleHours: number;
+  devRoot: string;
+  claudeExe?: string;
+  ghExe: string;
+  models: Record<string, { model: string; effort: string }>;
+  modelChoices: string[];
+  maxLive: number;
+  /** PRs with this many developer approvals need no more review. */
+  reviewApprovalsEnough: number;
+  /** "owner/team-slug" whose members count as developers; set in config.local.json. */
+  devTeam?: string;
 }
 
+/** config.json, then config.local.json (not committed) on top of it for machine-specific values. */
 export function loadConfig(file = process.env.ENKDG_CONFIG ?? path.join(ROOT, 'config.json')): Config {
-  return JSON.parse(stripBom(fs.readFileSync(file, 'utf8')));
+  const base = JSON.parse(stripBom(fs.readFileSync(file, 'utf8')));
+  const local = path.join(path.dirname(file), 'config.local.json');
+  return fs.existsSync(local) ? { ...base, ...JSON.parse(stripBom(fs.readFileSync(local, 'utf8'))) } : base;
 }
+
+export const claudeExe = (cfg: Config) =>
+  cfg.claudeExe ?? path.join(process.env.APPDATA ?? '', 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe');
 
 export const stripBom = (s: string) => (s.charCodeAt(0) === 0xfeff ? s.slice(1) : s);
 

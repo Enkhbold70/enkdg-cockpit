@@ -58,15 +58,16 @@
 
       <section id="prs" class="block">
         <div class="panel">
-          <div class="panel-head"><h2>Pull requests</h2><button class="ghost sm" data-refresh="prs" type="button">Refresh</button></div>
+          <div class="panel-head"><h2>Pull requests</h2><button id="prs-refresh" class="ghost sm" type="button">Refresh</button></div>
+          <div id="prs-tabs" class="tabs" role="tablist"></div>
           <div id="prs-list" class="stack"></div>
         </div>
       </section>
 
-      <section id="reviews" class="block">
+      <section id="sessions" class="block">
         <div class="panel">
-          <div class="panel-head"><h2>Code review</h2></div>
-          <div id="reviews-list" class="stack"></div>
+          <div class="panel-head"><h2>Sessions</h2><span id="sessions-count" class="pill"></span></div>
+          <div id="sessions-list" class="stack"></div>
         </div>
       </section>
 
@@ -91,7 +92,8 @@
         </div>
       </section>
 
-      <footer class="muted small">Phase 1 · read-only · localhost only</footer>
+      <div id="toast" class="toast" hidden></div>
+      <footer class="muted small">localhost only · every action is logged</footer>
     </div>
   </div>
   <script src="app.js"></script>

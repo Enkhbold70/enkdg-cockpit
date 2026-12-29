@@ -212,6 +212,16 @@ Note: IT managed settings force Haiku for sub-agents inside sessions; the top-le
 - `needs` are precondition checks run by the server before the command (STOP absent, lease, ticket live…).
 - Output goes to `data\runs\<id>.log`; the UI shows the tail and a filtered error view.
 
+Implemented (server/commands.ts, every call appended to `data\actions.jsonl`):
+- `review.run {pr}`: one-shot `/review-queue <repo#n>` session (Opus 5.6, medium). Refused when STOP is set or
+  the PR already has `reviewApprovalsEnough` (2) developer approvals. The skill keeps its own posting rules.
+- `ticket.run`, `ticket.resume`, `session.free`, `session.send`, `session.permission`, `session.stop`,
+  `session.remove`, `stop.set`, `stop.clear`. Permission prompts are answered only by a click in the UI.
+
+Pull requests view: tabs To review (open requests with developer approvals; Review now), Mine, Auto-review history
+(`/review-queue` state.json and review-queue.md). Machine-specific values (`devTeam`) live in the untracked
+`config.local.json`.
+
 ## 8. Safety
 
 - Bound to 127.0.0.1; Host/Origin checks; per-launch token on POST; CSP `default-src 'self'`.

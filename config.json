@@ -4,21 +4,40 @@
   "stateDir": "C:\\dev\\.claude\\state",
   "toolsDir": "C:\\dev\\.claude\\tools",
   "ticketLogs": "C:\\dev\\TicketLogs",
+  "devRoot": "C:\\dev",
+  "ghExe": "C:\\Program Files\\GitHub CLI\\gh.exe",
   "repos": {
     "rp-dev-server": "C:\\dev\\rp-dev-server",
     "rp-dev-client": "C:\\dev\\rp-dev-client",
     "rp-dev-client-ng": "C:\\dev\\rp-dev-client-ng",
     "rp-dev-translations": "C:\\dev\\rp-dev-translations",
     "rp-dev-build": "C:\\dev\\rp-dev-build",
-    "rp-prism-backend": "C:\\dev\\rp-prism-backend"
+    "rp-prism-backend": "C:\\dev\\rp-prism-backend",
+    "rp-dev-documentation": "C:\\dev\\rp-dev-documentation",
+    "rp-dev-android": "C:\\dev\\rp-dev-android",
+    "rp-dev-ios": "C:\\dev\\rp-dev-ios",
+    "rp-mobile-prism-launcher": "C:\\dev\\rp-mobile-prism-launcher",
+    "rp-mobile-prism-companion": "C:\\dev\\rp-mobile-prism-companion",
+    "rp-ps-custom": "C:\\dev\\rp-ps-custom"
   },
   "scheduledTasks": [
-    "\\Prism CI Queue Watcher",
-    "\\Prism Review Queue",
-    "\\Prism Build Automation\\Prism Nightly Build Install",
-    "\\Claude Code - Client"
+    { "task": "\\Prism CI Queue Watcher", "label": "CI build watcher", "view": "ci" },
+    { "task": "\\Prism Review Queue", "label": "GitHub PR auto-review", "view": "reviews" },
+    { "task": "\\Prism Build Automation\\Prism Nightly Build Install", "label": "Nightly build install" },
+    { "task": "\\Claude Code - Client", "label": "Claude Code - Client" }
   ],
-  "refreshSeconds": { "files": 15, "repos": 60, "schedules": 60, "prs": 600 },
+  "models": {
+    "default": { "model": "claude-opus-5-6", "effort": "medium" },
+    "ticket": { "model": "claude-opus-5-6", "effort": "high" },
+    "ticket-dry": { "model": "claude-opus-5-6", "effort": "medium" },
+    "ticket-resume": { "model": "claude-opus-5-6", "effort": "high" },
+    "review": { "model": "claude-opus-5-6", "effort": "medium" },
+    "free": { "model": "claude-opus-5-6", "effort": "medium" }
+  },
+  "modelChoices": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-haiku-5-5"],
+  "maxLive": 3,
+  "reviewApprovalsEnough": 2,
+  "refreshSeconds": { "files": 15, "repos": 60, "schedules": 60, "prs": 600, "reviews": 300 },
   "relayStaleMinutes": 15,
   "ticketIdleHours": 24
 }

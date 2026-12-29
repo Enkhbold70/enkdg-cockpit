@@ -116,23 +116,25 @@ export function readVms(cfg: Config): Section<VmView[]> {
 }
 
 // ---------------------------------------------------------------- scheduled tasks
-export interface TaskView { name: string; status: string; lastRun: string; lastResult: string; nextRun: string; ok: boolean; error?: string }
+export interface TaskView { name: string; label: string; view?: string; status: string; lastRun: string; lastResult: string; nextRun: string; ok: boolean; error?: string }
 
 // 0 = success, 0x41301 = running, 0x41303 = has not run yet, 0xC000013A = console window closed by the user,
 // 0x80070420 = trigger skipped because the previous run was still going.
 const OK_RESULTS = new Set(['0', '267009', '267011', '-1073741510', '-2147020576']);
 
 export async function readSchedules(cfg: Config): Promise<Section<TaskView[]>> {
-  const items = await Promise.all(cfg.scheduledTasks.map(async (tn): Promise<TaskView> => {
+  const items = await Promise.all(cfg.scheduledTasks.map(async (entry): Promise<TaskView> => {
+    const t = typeof entry === 'string' ? { task: entry } : entry;
+    const tn = t.task, base = { name: tn, label: t.label ?? tn.split('\\').pop()!, view: t.view };
     const r = await run('schtasks', ['/query', '/fo', 'csv', '/v', '/tn', tn], { timeoutMs: 20_000 });
     const rows = parseCsv(r.out);
     if (r.code || rows.length < 2) {
-      return { name: tn, status: 'not found', lastRun: '', lastResult: '', nextRun: '', ok: false, error: (r.err || r.out).trim().slice(0, 300) };
+      return { ...base, status: 'not found', lastRun: '', lastResult: '', nextRun: '', ok: false, error: (r.err || r.out).trim().slice(0, 300) };
     }
     const h = rows[0], v = rows[1], get = (k: string) => v[h.indexOf(k)] ?? '';
     const lastResult = get('Last Result');
     return {
-      name: tn, status: get('Status'), lastRun: get('Last Run Time'), nextRun: get('Next Run Time'), lastResult,
+      ...base, status: get('Status'), lastRun: get('Last Run Time'), nextRun: get('Next Run Time'), lastResult,
       ok: get('Scheduled Task State') !== 'Disabled' && OK_RESULTS.has(lastResult),
     };
   }));
@@ -230,16 +232,78 @@ export function readReviewQueue(cfg: Config): Section<ReviewQueueView> {
   return { at: now(), items, error: errors.join('; ') || undefined };
 }
 
+// ---------------------------------------------------------------- open review requests with their approvals
+export interface ReviewRequest {
+  pr: string; repo: string; number: number; title: string; url: string; author: string; head: string; updatedAt: string;
+  approvedBy: string[]; changesBy: string[]; devApprovals: number; enough: boolean;
+}
+
+const REQUESTS_QUERY = `query($q: String!) { viewer { login }
+  search(query: $q, type: ISSUE, first: 50) { nodes { ... on PullRequest {
+    number title url isDraft headRefOid updatedAt author { login } repository { name owner { login } }
+    latestOpinionatedReviews(first: 50) { nodes { state author { login } } } } } } }`;
+
+let teamCache: { at: number; members: Set<string> } | null = null;
+
+async function gh(cfg: Config, args: string[]) {
+  const r = await run(cfg.ghExe, args, { timeoutMs: 60_000 });
+  if (r.code) throw new Error(`gh ${args[1] ?? args[0]}: ${(r.err || r.out).trim().slice(0, 300)}`);
+  return JSON.parse(r.out);
+}
+
+/** Developers per cfg.devTeam; without it every approver other than the author counts. Cached for an hour. */
+async function developers(cfg: Config): Promise<Set<string> | null> {
+  if (!cfg.devTeam) return null;
+  if (teamCache && Date.now() - teamCache.at < 3_600_000) return teamCache.members;
+  const [org, slug] = cfg.devTeam.split('/');
+  const list: { login: string }[] = await gh(cfg, ['api', '--paginate', `orgs/${org}/teams/${slug}/members`]);
+  teamCache = { at: Date.now(), members: new Set(list.map(m => m.login.toLowerCase())) };
+  return teamCache.members;
+}
+
+export async function readReviewRequests(cfg: Config): Promise<Section<ReviewRequest[]>> {
+  try {
+    const [res, devs] = await Promise.all([
+      gh(cfg, ['api', 'graphql', '-f', `query=${REQUESTS_QUERY}`, '-f', 'q=is:pr is:open review-requested:@me archived:false']),
+      developers(cfg),
+    ]);
+    const items: ReviewRequest[] = [];
+    for (const n of res.data?.search?.nodes ?? []) {
+      if (!n?.number || n.isDraft) continue;
+      const author = n.author?.login ?? '';
+      const reviews: { state: string; author?: { login: string } }[] = n.latestOpinionatedReviews?.nodes ?? [];
+      const by = (s: string) => reviews.filter(r => r.state === s && r.author?.login && r.author.login !== author).map(r => r.author!.login);
+      const approvedBy = by('APPROVED');
+      const devApprovals = approvedBy.filter(l => !devs || devs.has(l.toLowerCase())).length;
+      items.push({
+        pr: `${n.repository.name}#${n.number}`, repo: `${n.repository.owner.login}/${n.repository.name}`, number: n.number,
+        title: n.title, url: n.url, author, head: n.headRefOid, updatedAt: n.updatedAt,
+        approvedBy, changesBy: by('CHANGES_REQUESTED'), devApprovals, enough: devApprovals >= cfg.reviewApprovalsEnough,
+      });
+    }
+    items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return { at: now(), items };
+  } catch (e: any) {
+    return { at: now(), items: [], error: e.message };
+  }
+}
+
 // ---------------------------------------------------------------- what needs me
 export interface NeedItem { level: 'red' | 'amber'; area: string; text: string; ticket?: string; url?: string }
 
 export function needsMe(s: {
   stop: ReturnType<typeof readStop>; queue: Section<QueueEntry[]>; relay: ReturnType<typeof readRelay>;
   tickets: Section<TicketView[]>; schedules?: Section<TaskView[]>; prs?: Section<Record<string, any>>;
-  reviews?: Section<ReviewQueueView>; cfg: Config;
+  reviews?: Section<ReviewQueueView>; requests?: Section<ReviewRequest[]>;
+  sessions?: { title: string; status: string; pending?: { tool: string } | null }[]; cfg: Config;
 }): NeedItem[] {
   const out: NeedItem[] = [];
   if (s.stop.set) out.push({ level: 'red', area: 'STOP', text: 'bugfix-agent.STOP is set: all agent work is halted.' });
+  for (const x of s.sessions ?? []) {
+    if (x.status === 'permission') out.push({ level: 'red', area: 'Session', text: `${x.title} needs your permission: ${x.pending?.tool ?? 'tool'}` });
+    else if (x.status === 'failed') out.push({ level: 'amber', area: 'Session', text: `${x.title} ended unexpectedly` });
+  }
+  if (s.requests?.error) out.push({ level: 'amber', area: 'Reader', text: `review requests: ${s.requests.error}` });
   for (const a of s.reviews?.items.approvals ?? []) {
     out.push({ level: 'amber', area: 'Review', text: `${a.pr}: approval queued, waiting for your OK (/review-queue approve)` });
   }

@@ -82,6 +82,9 @@ function derive() {
     vms, vmsFree: vms.filter(v => !v.lease && !v.busy && !(v.assigned || []).length),
     needs: S.needs || [],
     reviewWait: (S.reviews?.items?.approvals?.length || 0) + (S.reviews?.items?.held?.length || 0),
+    toReview: (S.requests?.items || []).filter(r => !r.enough && !reviewedAtHead(r)),
+    liveSessions: (S.sessions || []).filter(s => s.live),
+    sessionsWaiting: (S.sessions || []).filter(s => s.status === 'permission'),
     schedBad: (S.schedules?.items || []).filter(t => !t.ok),
     reposDirty: (S.repos?.items || []).filter(r => r.dirty || r.error),
   };
@@ -94,8 +97,8 @@ function renderNav(d) {
     ['overview', 'home', 'Overview', d.needs.length, red ? 'bad' : d.needs.length ? 'warn' : ''],
     ['tickets', 'ticket', 'Tickets', d.active.length, ''],
     ['ci', 'ci', 'CI queue', d.queueOpen.length, d.queueWaiting.length ? 'warn' : ''],
-    ['prs', 'pr', 'Pull requests', d.prsMine.length, d.prsMe.length ? 'warn' : ''],
-    ['reviews', 'check', 'Code review', d.reviewWait || '', d.reviewWait ? 'warn' : ''],
+    ['prs', 'pr', 'Pull requests', d.toReview.length || d.prsMine.length, d.prsMe.length || d.reviewWait || d.toReview.length ? 'warn' : ''],
+    ['sessions', 'pulse', 'Sessions', d.liveSessions.length || '', d.sessionsWaiting.length ? 'bad' : ''],
     ['schedules', 'clock', 'Schedules', d.schedBad.length || '', d.schedBad.length ? 'warn' : ''],
     ['vms', 'server', 'Lab VMs', `${d.vmsFree.length}/${d.vms.length}`, ''],
     ['repos', 'folder', 'Repositories', d.reposDirty.length || '', d.reposDirty.length ? 'warn' : ''],
@@ -106,7 +109,7 @@ function renderNav(d) {
 }
 
 // ---------------------------------------------------------------- views (one screen per nav entry)
-const VIEWS = { overview: '', tickets: 'Tickets', ci: 'CI queue', prs: 'Pull requests', reviews: 'Code review', schedules: 'Schedules', vms: 'Lab VMs', repos: 'Repositories' };
+const VIEWS = { overview: '', tickets: 'Tickets', ci: 'CI queue', prs: 'Pull requests', sessions: 'Sessions', schedules: 'Schedules', vms: 'Lab VMs', repos: 'Repositories' };
 const view = () => { const v = location.hash.slice(1); return v in VIEWS ? v : 'overview'; };
 function showView() {
   const v = view();
@@ -213,13 +216,62 @@ function renderCi(d) {
   }));
 }
 
+// ---------------------------------------------------------------- pull requests: tabs
+let prTab = 'review';
+const myReview = pr => (S.reviews?.items?.reviewed || []).find(x => x.pr === pr);
+const reviewedAtHead = r => { const m = myReview(r.pr); return !!m && !!r.head && m.sha === r.head; };
+const reviewing = pr => (S.sessions || []).find(s => s.live && s.subject === `review:${pr}`);
+
 function renderPrs(d) {
+  const tabs = [['review', 'To review', d.toReview.length], ['mine', 'Mine', d.prsMine.length],
+    ['history', 'Auto-review history', (S.reviews?.items?.reviewed || []).length]];
+  fill('prs-tabs', tabs.map(([id, label, n]) =>
+    el('button', { type: 'button', role: 'tab', class: `tab${prTab === id ? ' on' : ''}`, 'data-tab': id, 'aria-selected': String(prTab === id) },
+      label, el('span', { class: 'n' }, String(n)))));
+  if (prTab === 'mine') renderMine();
+  else if (prTab === 'history') renderReviews(d);
+  else renderToReview();
+}
+
+function renderToReview() {
+  const sec = S.requests;
+  if (!sec) return fill('prs-list', skeleton(3));
+  const need = S.reviewApprovalsEnough || 2;
+  const row = r => {
+    const mine = myReview(r.pr), atHead = reviewedAtHead(r), busy = reviewing(r.pr);
+    const [vLabel, vCls] = mine ? (VERDICT[mine.verdict] || [mine.verdict, '']) : [];
+    const approvals = r.approvedBy.length ? `approved by ${r.approvedBy.join(', ')}` : 'no approvals yet';
+    let side;
+    if (r.enough) side = pill(`${r.devApprovals} approvals · enough`, 'green', 'Two developer approvals: no more review needed');
+    else if (busy) side = pill('Reviewing…', 'blue');
+    else side = el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'review.run', 'data-pr': r.pr,
+      'data-confirm': `Review ${r.pr} now with /review-queue? It posts Request changes or Comment on GitHub by itself; an approval is only queued for your OK.` },
+      mine && !atHead ? 'Review again' : 'Review now');
+    return el('div', { class: 'item' }, dot(r.enough ? 'green' : atHead ? '' : 'amber'),
+      el('div', { class: 'main-col' },
+        el('div', { class: 'title', title: r.title }, el('a', { href: r.url }, r.pr), ' ', r.title.replace(/^RPI-\d+:\s*/i, '')),
+        el('div', { class: 'sub' }, [r.author, `updated ${ago(r.updatedAt)}`, `${r.devApprovals}/${need} dev approvals`, approvals,
+          r.changesBy.length && `changes requested by ${r.changesBy.join(', ')}`,
+          mine && (atHead ? `my review: ${vLabel}` : `my ${vLabel} was on an older commit`)].filter(Boolean).join(' · '))),
+      el('div', { class: 'side-col' }, mine && atHead ? pill(vLabel, vCls) : null, side));
+  };
+  const open = sec.items.filter(r => !r.enough && !reviewedAtHead(r));
+  const done = sec.items.filter(r => !open.includes(r));
+  fill('prs-list', errLine(sec),
+    el('div', { class: 'muted small' }, `Rule: ${need} developer approvals are enough; those PRs need no more review.`),
+    el('div', { class: 'sub-head' }, 'Needs a review', pill(String(open.length), open.length ? 'amber' : '')),
+    open.length ? open.map(row) : empty('Nothing to review.'),
+    done.length ? el('details', { class: 'fold' }, el('summary', {}, icon('chevron'), `${done.length} with enough approvals or reviewed at their head`),
+      el('div', { class: 'stack' }, done.map(row))) : null,
+    el('div', { class: 'muted small' }, `As of ${ago(sec.at)}`));
+}
+
+function renderMine() {
   const sec = S.prs;
   if (!sec) return fill('prs-list', skeleton(2));
-  const lists = Object.entries(sec.items || {}).filter(([k, v]) => Array.isArray(v) && v.length && k !== 'recentlyClosed');
+  const list = sec.items?.mine || [];
   const kids = [errLine(sec)];
-  if (!lists.length) kids.push(empty('No open pull requests.'));
-  const LABEL = { mine: 'Mine', reviewQueue: 'Review requests' };
+  if (!list.length) kids.push(empty('No open pull requests.'));
   const row = p => {
     const ci = p.CI ? pill(p.CI, p.CI === 'green' ? 'green' : p.CI === 'red' ? 'red' : '') : null;
     return el('div', { class: 'item' }, dot(p.WaitingOn === 'me' ? 'amber' : 'green'),
@@ -228,13 +280,7 @@ function renderPrs(d) {
         el('div', { class: 'sub' }, [p.Next || p.Action, p.IdleDays != null && `idle ${p.IdleDays} d`].filter(Boolean).join(' · '))),
       el('div', { class: 'side-col' }, ci));
   };
-  for (const [name, list] of lists) {
-    kids.push(el('div', { class: 'sub-head' }, LABEL[name] || name.replace(/([A-Z])/g, ' $1').replace(/^./, c => c.toUpperCase()), pill(String(list.length))));
-    kids.push(list.slice(0, 5).map(row));
-    if (list.length > 5) {
-      kids.push(el('details', { class: 'fold' }, el('summary', {}, icon('chevron'), `${list.length - 5} more`), el('div', { class: 'stack' }, list.slice(5).map(row))));
-    }
-  }
+  kids.push(list.map(row));
   kids.push(el('div', { class: 'muted small' }, `As of ${ago(sec.at)}`));
   fill('prs-list', kids);
 }
@@ -242,6 +288,8 @@ function renderPrs(d) {
 const VERDICT = { REQUEST_CHANGES: ['Request changes', 'red'], COMMENT: ['Comment', 'blue'], APPROVE: ['Approved', 'green'] };
 // PR links come from the PR data or the review URL; the org name is never written into the cockpit.
 function prUrl(pr) {
+  const q = (S.requests?.items || []).find(x => x.pr === pr);
+  if (q) return q.url;
   for (const list of Object.values(S.prs?.items || {})) if (Array.isArray(list)) { const p = list.find(x => x.PR === pr); if (p?.Url) return p.Url; }
   const r = (S.reviews?.items?.reviewed || []).find(x => x.pr === pr && x.url);
   return r ? r.url.replace(/#.*$/, '') : null;
@@ -250,9 +298,9 @@ const prLink = (pr, url) => { const u = url || prUrl(pr); return u ? el('a', { h
 
 function renderReviews(d) {
   const sec = S.reviews;
-  if (!sec) return fill('reviews-list', skeleton(3));
+  if (!sec) return fill('prs-list', skeleton(3));
   const r = sec.items, kids = [errLine(sec)];
-  const task = (S.schedules?.items || []).find(t => /Review Queue$/i.test(t.name));
+  const task = (S.schedules?.items || []).find(t => t.view === 'reviews');
   kids.push(el('div', { class: 'muted small' }, [
     r.lastRun && `Last scheduled run ${ago(r.lastRun.at)}${r.lastRun.bytes ? '' : ' (nothing to review)'}`,
     task && `task ${task.status || 'unknown'}, result ${task.lastResult || 'n/a'}`,
@@ -269,15 +317,6 @@ function renderReviews(d) {
     kids.push(el('div', { class: 'sub-head' }, 'Held', pill(String(r.held.length), 'amber')));
     kids.push(r.held.map(h => el('div', { class: 'item' }, dot('amber'),
       el('div', { class: 'main-col' }, el('div', { class: 'title' }, prLink(h.pr)), el('div', { class: 'sub' }, h.reason)))));
-  }
-
-  const seen = new Set(r.reviewed.map(x => x.pr));
-  const pending = (S.prs?.items?.reviewQueue || []).filter(p => !seen.has(p.PR));
-  if (S.prs) {
-    kids.push(el('div', { class: 'sub-head' }, 'Requested, no review yet', pill(String(pending.length))));
-    kids.push(pending.length ? pending.map(p => el('div', { class: 'item' }, dot(p.Stale ? 'amber' : ''),
-      el('div', { class: 'main-col' }, el('div', { class: 'title', title: p.Title || '' }, prLink(p.PR, p.Url), ' ', p.Title || ''),
-        el('div', { class: 'sub' }, [p.Author, p.AgeDays != null && `${p.AgeDays} d old`, p.Stale && 'stale'].filter(Boolean).join(' · '))))) : empty('Every request has a review.'));
   }
 
   const reviewed = [...r.reviewed].reverse();
@@ -300,18 +339,111 @@ function renderReviews(d) {
         run.rows.map(row => el('div', { class: 'small' }, row.PR || '', ' — ', row.Verdict || '', row.Link && /^https:/.test(row.Link) ? [' ', el('a', { href: row.Link }, 'link')] : null)),
         run.notes.map(n => el('div', { class: 'muted small' }, n))))));
   }
-  fill('reviews-list', kids);
+  fill('prs-list', kids);
 }
 
 function renderSchedules() {
   const sec = S.schedules;
   if (!sec) return fill('schedules-list', skeleton(3));
-  fill('schedules-list', errLine(sec), sec.items.map(t => el('div', { class: 'item', title: t.error },
+  fill('schedules-list', errLine(sec), sec.items.map(t => el('div', { class: 'item', title: t.error || t.name },
     dot(t.ok ? 'green' : 'amber'),
-    el('div', { class: 'main-col' }, el('div', { class: 'title' }, t.name.split('\\').pop()),
-      el('div', { class: 'sub' }, `Last ${t.lastRun ? ago(t.lastRun) : 'never'} · result ${t.lastResult || 'n/a'}${t.nextRun && t.nextRun !== 'N/A' ? ` · next ${fmt(t.nextRun)}` : ''}`)),
-    el('div', { class: 'side-col' }, pill(t.status || 'unknown', t.ok ? 'green' : 'amber')))));
+    el('div', { class: 'main-col' }, el('div', { class: 'title' }, t.view ? el('a', { href: `#${t.view}` }, t.label || t.name) : (t.label || t.name)),
+      el('div', { class: 'sub' }, `Task ${t.name.split('\\').pop()} · last run ${t.lastRun ? ago(t.lastRun) : 'never'} · result ${t.lastResult || 'n/a'}${t.nextRun && t.nextRun !== 'N/A' ? ` · next ${fmt(t.nextRun)}` : ''}`)),
+    el('div', { class: 'side-col' }, pill(t.status === 'Running' ? 'Running now' : t.status || 'unknown', t.ok ? 'green' : 'amber')))));
 }
+
+// ---------------------------------------------------------------- sessions
+const STATUS = { working: ['Working', 'blue'], waiting: ['Waiting for you', 'amber'], permission: ['Needs permission', 'red'], stopped: ['Done', ''], failed: ['Failed', 'red'] };
+const openLogs = new Set();
+
+function renderSessions(d) {
+  const list = S.sessions || [];
+  $('sessions-count').textContent = `${d.liveSessions.length} running`;
+  if (!list.length) return fill('sessions-list', empty('No sessions yet. Start one from a PR (Review now) or a ticket.'));
+  fill('sessions-list', list.slice(0, 30).map(s => {
+    const [label, cls] = STATUS[s.status] || [s.status, ''];
+    const p = s.pending;
+    return el('div', { class: `session ${s.status}` },
+      el('div', { class: 'head' }, el('b', {}, s.title), pill(label, cls),
+        el('span', { class: 'muted small' }, [s.model?.replace(/^claude-/, ''), s.effort, s.costUsd ? `$${s.costUsd.toFixed(2)}` : '', ago(s.updatedAt)].filter(Boolean).join(' · '))),
+      el('div', { class: 'small' }, s.message || ''),
+      p ? el('div', { class: 'perm' },
+        el('div', {}, 'Asks to use ', el('b', {}, p.tool)),
+        el('pre', {}, JSON.stringify(p.input, null, 2).slice(0, 3000)),
+        el('div', { class: 'actions' },
+          el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'session.permission', 'data-id': s.id, 'data-req': p.requestId, 'data-allow': '1' }, 'Allow'),
+          el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'session.permission', 'data-id': s.id, 'data-req': p.requestId, 'data-allow': '0' }, 'Deny'))) : null,
+      el('div', { class: 'actions' },
+        s.live ? el('button', { type: 'button', class: 'ghost sm danger', 'data-cmd': 'session.stop', 'data-id': s.id, 'data-confirm': `Stop ${s.title}?` }, 'Stop')
+          : el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'session.remove', 'data-id': s.id }, 'Remove'),
+        el('button', { type: 'button', class: 'ghost sm', 'data-log': s.id }, openLogs.has(s.id) ? 'Hide log' : 'Show log')),
+      openLogs.has(s.id) ? el('div', { class: 'log', id: `log-${s.id}` }, el('div', { class: 'muted small' }, 'Loading…')) : null);
+  }));
+  for (const id of openLogs) loadLog(id);
+}
+
+async function loadLog(id) {
+  try {
+    const lines = await (await fetch(`/api/sessions/${id}/log`)).json();
+    const box = $(`log-${id}`);
+    if (!box || !Array.isArray(lines)) return;
+    box.replaceChildren(...lines.slice(-80).map(l => el('div', { class: `ll ${l.kind}` }, el('span', { class: 'muted' }, fmt(l.at), ' '), l.text)));
+    box.scrollTop = box.scrollHeight;
+  } catch { /* the next render retries */ }
+}
+
+// ---------------------------------------------------------------- commands
+function toast(text, bad) {
+  const t = $('toast');
+  t.textContent = text; t.className = `toast${bad ? ' bad' : ''}`; t.hidden = false;
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => { t.hidden = true; }, 6000);
+}
+async function command(id, params, confirmed) {
+  const r = await fetch('/api/command', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-enkdg-token': token },
+    body: JSON.stringify({ id, params, confirmed }),
+  });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
+  return body;
+}
+document.addEventListener('click', async e => {
+  const tab = e.target.closest('[data-tab]');
+  if (tab) { prTab = tab.dataset.tab; return render(); }
+  const log = e.target.closest('[data-log]');
+  if (log) { const id = log.dataset.log; openLogs.has(id) ? openLogs.delete(id) : openLogs.add(id); return render(); }
+  const b = e.target.closest('[data-cmd]');
+  if (!b) return;
+  const ds = b.dataset;
+  if (ds.confirm && !window.confirm(ds.confirm)) return;
+  const params = ds.cmd === 'review.run' ? { pr: ds.pr }
+    : ds.cmd === 'session.permission' ? { id: ds.id, requestId: ds.req, allow: ds.allow === '1' }
+    : { id: ds.id };
+  b.disabled = true;
+  try {
+    const r = await command(ds.cmd, params, !!ds.confirm);
+    toast(ds.cmd === 'review.run' ? `Review of ${ds.pr} started. Follow it under Sessions.` : 'Done.');
+    if (r?.session) openLogs.add(r.session);
+  } catch (err) { toast(err.message, true); b.disabled = false; }
+});
+
+// Desktop notification when a session needs you (only after the page has been allowed to notify).
+const notified = new Set();
+let primed = false; // states already present when the page loads are not announced
+function notifySessions() {
+  for (const s of S.sessions || []) {
+    const key = `${s.id}:${s.status}:${s.pending?.requestId || ''}`;
+    if (!['permission', 'waiting', 'failed'].includes(s.status) || notified.has(key)) continue;
+    notified.add(key);
+    if (primed && 'Notification' in window && Notification.permission === 'granted') {
+      new Notification(`Dev Cockpit · ${s.title}`, { body: s.status === 'permission' ? `Needs permission: ${s.pending?.tool}` : s.message || s.status, tag: s.id });
+    }
+  }
+  primed = true;
+}
+document.addEventListener('click', () => {
+  if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+}, { once: true });
 
 function renderVms(d) {
   const sec = S.vms || { items: [] };
@@ -352,10 +484,11 @@ function renderRepos() {
 function render() {
   if (!S) return;
   const d = derive();
-  for (const f of [renderNav, renderStatus, renderHeader, renderStats, renderNeeds, renderTickets, renderCi, renderPrs, renderReviews, renderSchedules, renderVms, renderRepos]) {
+  for (const f of [renderNav, renderStatus, renderHeader, renderStats, renderNeeds, renderTickets, renderCi, renderPrs, renderSessions, renderSchedules, renderVms, renderRepos]) {
     try { f(d); } catch (e) { console.error(f.name, e); }
   }
   document.title = d.needs.length ? `(${d.needs.length}) Dev Cockpit` : 'Dev Cockpit';
+  notifySessions();
 }
 
 // ---------------------------------------------------------------- theme
@@ -379,9 +512,10 @@ async function refresh(what) {
 }
 $('refresh').addEventListener('click', async e => {
   e.currentTarget.disabled = true;
-  await Promise.all(['prs', 'schedules', 'repos'].map(refresh));
+  await Promise.all(['prs', 'requests', 'schedules', 'repos'].map(refresh));
   setTimeout(() => { $('refresh').disabled = false; }, 3000);
 });
+$('prs-refresh').addEventListener('click', () => { refresh('prs'); refresh('requests'); });
 document.querySelectorAll('[data-refresh]').forEach(b => b.addEventListener('click', () => refresh(b.dataset.refresh)));
 
 showView();
