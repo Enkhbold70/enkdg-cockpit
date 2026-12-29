@@ -350,3 +350,7 @@ table.stages tr.fail td { background: rgba(239, 68, 68, .08); }
 .ci-times .tc { display: grid; gap: 2px; padding: 6px 8px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); min-width: 0; }
 .ci-times .tc b { font-size: 12.5px; font-weight: 600; white-space: nowrap; }
 .divider { margin: 6px 2px 0; text-transform: uppercase; letter-spacing: .6px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+/* VM drawer: key/value tables. */
+table.kvt th { width: 140px; text-align: left; color: var(--muted); font-weight: 500; vertical-align: top; }
+#drawer-body h4 { margin: 14px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
+#drawer-body h4:first-child { margin-top: 0; }

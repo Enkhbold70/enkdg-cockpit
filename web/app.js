@@ -681,6 +681,11 @@ document.addEventListener('click', e => {
   if (tab) { drawer.tab = tab.dataset.drawerTab; drawer.stick = true; $('drawer-body').scrollTop = 0; return renderDrawer(); }
   const card = e.target.closest('.card[data-ticket]');
   if (card && !e.target.closest('button, a, input, select, summary')) openTicket(card.dataset.ticket);
+  const vmCard = e.target.closest('.card[data-vm]');
+  if (vmCard && !e.target.closest('button, a, input, select, summary')) openVm(vmCard.dataset.vm);
+  const tk = e.target.closest('[data-open-ticket]');
+  if (tk) { e.preventDefault(); openTicket(tk.dataset.openTicket); }
+  if (e.target.closest('[data-vm-fresh]')) { drawer.fresh = true; loadDrawer(); }
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && drawer.key) closeDrawer(); });
 $('settings-filter').addEventListener('input', e => { setQuery = e.target.value.trim().toLowerCase(); render(); });
@@ -855,7 +860,7 @@ function renderVms(d) {
     const others = (v.assigned || []).filter(t => t !== owner);
     // Same card as a ticket: accent strip by state, head with name and state, tags, body, foot.
     const [state, color] = v.busy ? ['operation running', 'red'] : owner ? ['leased', 'amber'] : others.length ? ['reserved', 'blue'] : ['free', 'green'];
-    return el('div', { class: 'card vm-card', style: `--accent: var(--${color})` },
+    return el('div', { class: 'card vm-card clickable', 'data-vm': v.name, title: 'Open lease, lab operations and checkpoints', style: `--accent: var(--${color})` },
       el('div', { class: 'head' }, el('span', { class: 'key' }, v.name), pill(state, color)),
       el('div', { class: 'tags' },
         i.OracleDb ? el('span', { class: 'db ora' }, `Oracle ${i.OracleDb}`) : null,
@@ -888,14 +893,15 @@ function renderRepos() {
 
 // ---------------------------------------------------------------- ticket drawer
 // Clicking a ticket card opens its stage timing, the session's live activity, the audit and the CI entry.
-const drawer = { key: null, tab: 'progress', data: null, error: null, timer: null, stick: true };
+const drawer = { key: null, kind: 'ticket', tab: 'progress', data: null, error: null, timer: null, stick: true };
 const clock = iso => iso ? new Date(iso).toLocaleTimeString([], { timeZone: S?.timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }) : '';
 const mins = (a, b) => { const m = Math.max(0, Math.round((new Date(b || Date.now()) - new Date(a)) / 60000)); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
 
 async function loadDrawer() {
   if (!drawer.key) return;
   try {
-    const r = await fetch(`/api/tickets/${encodeURIComponent(drawer.key)}`, { cache: 'no-store' });
+    const r = await fetch(`/api/${drawer.kind === 'vm' ? 'vms' : 'tickets'}/${encodeURIComponent(drawer.key)}${drawer.fresh ? '?fresh=1' : ''}`, { cache: 'no-store' });
+    drawer.fresh = false;
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || r.statusText);
     drawer.data = j; drawer.error = null;
@@ -904,7 +910,8 @@ async function loadDrawer() {
 }
 function openTicket(key) {
   const body = $('drawer-body');
-  Object.assign(drawer, { key, data: null, error: null, stick: true });
+  Object.assign(drawer, { key, kind: 'ticket', data: null, error: null, stick: true });
+  if (!['progress', 'activity', 'audit', 'ci'].includes(drawer.tab)) drawer.tab = 'progress';
   $('drawer').hidden = false; document.body.classList.add('drawer-open');
   body.replaceChildren(skeleton(4));
   clearInterval(drawer.timer);
@@ -918,6 +925,7 @@ function closeDrawer() {
 
 function renderDrawer() {
   if (!drawer.key) return;
+  if (drawer.kind === 'vm') return renderVmDrawer();
   const d = drawer.data, t = (S.tickets?.items || []).find(x => x.ticket === drawer.key), a = agentOf(drawer.key);
   fill('drawer-title', el('span', { class: 'key' }, drawer.key), t?.line ? pill(t.line.replace(/^Release\//, 'R/'), 'brand') : null,
     a ? pill('running', 'green') : pill(t?.status || '…'));
@@ -943,9 +951,79 @@ function renderDrawer() {
 
 // The state stream refreshes the header (running, stage); the body follows its own 5 s fetch.
 function renderDrawerHead() {
-  if (!drawer.key) return;
+  if (!drawer.key || drawer.kind === 'vm') return;
   const t = (S.tickets?.items || []).find(x => x.ticket === drawer.key);
   fill('drawer-status', t ? runLine(t) : null, drawer.error ? el('div', { class: 'err' }, drawer.error) : null);
+}
+
+// ---------------------------------------------------------------- VM drawer (read-only)
+function openVm(name) {
+  Object.assign(drawer, { key: name, kind: 'vm', data: null, error: null });
+  if (!['overview', 'operations', 'checkpoints'].includes(drawer.tab)) drawer.tab = 'overview';
+  $('drawer').hidden = false; document.body.classList.add('drawer-open');
+  $('drawer-body').replaceChildren(skeleton(4));
+  clearInterval(drawer.timer);
+  drawer.timer = setInterval(loadDrawer, 30_000);
+  loadDrawer();
+}
+const ticketLink = key => el('a', { href: '#tickets', class: 'key', 'data-open-ticket': key }, key);
+function renderVmDrawer() {
+  const d = drawer.data, v = d?.vm || (S.vms?.items || []).find(x => x.name === drawer.key), h = d?.host;
+  const owner = v?.lease?.ticket;
+  const others = (v?.assigned || []).filter(k => k !== owner);
+  const [state, color] = !v ? ['…', ''] : v.busy ? ['operation running', 'red'] : owner ? ['leased', 'amber'] : others.length ? ['reserved', 'blue'] : ['free', 'green'];
+  fill('drawer-title', el('span', { class: 'key' }, drawer.key), pill(state, color), h?.state ? pill(h.state, h.state === 'Running' ? 'green' : '') : null);
+  fill('drawer-status', h?.current ? el('div', { class: 'run' }, el('span', { class: 'dot' }), el('span', {}, 'Running from checkpoint ', el('b', {}, h.current))) : null,
+    drawer.error ? el('div', { class: 'err' }, drawer.error) : null);
+  const tabs = [['overview', 'Overview', ''], ['operations', 'Lab operations', d?.operations?.length ?? ''], ['checkpoints', 'Checkpoints', h ? h.checkpoints.length : '']];
+  fill('drawer-tabs', tabs.map(([id, label, n]) => el('button', { type: 'button', role: 'tab', class: `tab${drawer.tab === id ? ' on' : ''}`, 'data-drawer-tab': id },
+    label, n !== '' ? el('span', { class: 'n' }, String(n)) : null)));
+  if (!d) return;
+  if (drawer.tab === 'overview') fill('drawer-body', vmOverview(d.vm, owner, others));
+  else if (drawer.tab === 'operations') fill('drawer-body', vmOps(d.operations));
+  else fill('drawer-body', vmCheckpoints(h));
+}
+function vmOverview(v, owner, others) {
+  const i = v.inventory || {};
+  const row = (k, ...val) => el('tr', {}, el('th', {}, k), el('td', {}, ...val));
+  const tk = k => { const t = (S.tickets?.items || []).find(x => x.ticket === k);
+    return [ticketLink(k), t ? el('span', { class: 'muted' }, ` · ${t.status}${t.lastActivity ? `, last moved ${fmt(t.lastActivity)}` : ''}`) : null]; };
+  return [
+    el('h4', {}, 'Lease'),
+    el('table', { class: 'stages kvt' }, el('tbody', {},
+      row('Held by', owner ? tk(owner) : el('span', { class: 'muted' }, 'nobody (the lease file is the authority)')),
+      owner && v.lease.since ? row('Since', fmt(v.lease.since)) : null,
+      v.busy ? row('Lab operation', `running since ${fmt(v.busySince)}`) : null,
+      others.length ? row(owner ? 'Also named by' : 'Named by', others.flatMap((k, n) => [n ? el('br') : null, ...tk(k)]),
+        el('div', { class: 'muted small' }, 'Ticket manifests that still name this VM. Not a lease; closing those tickets clears it.')) : null)),
+    el('h4', {}, 'Inventory'),
+    el('table', { class: 'stages kvt' }, el('tbody', {},
+      row('Prism', i.Prism || 'not installed', i.PrismSvc ? el('span', { class: 'muted' }, ` · service ${i.PrismSvc}`) : null),
+      i.TTK ? row('TTK', String(i.TTK)) : null,
+      i.OracleDb ? row('Oracle', `${i.OracleDb}${i.OracleDbBits ? ` (${i.OracleDbBits}-bit)` : ''}${i.OracleCli ? ` · client ${i.OracleCli}${i.OracleCliBits ? ` ${i.OracleCliBits}-bit` : ''}` : ''}`) : null,
+      i.MySql ? row('MySQL', `${i.MySql}${i.MySqlBits ? ` (${i.MySqlBits}-bit)` : ''}`) : null,
+      row('Machine', [i.OS, i.Cpu && `${i.Cpu} CPU`, i.MemGB && `${i.MemGB} GB RAM`].filter(Boolean).join(' · ') || '—'),
+      row('Disk', i.DiskGB ? `${i.FreeGB} GB free of ${i.DiskGB} GB` : '—'),
+      row('Probed', i.Probed ? `${fmt(i.Probed)} (${ago(i.Probed)})` : 'never'))),
+  ];
+}
+function vmOps(ops) {
+  if (!ops?.length) return empty('No ticket audit in the last 90 days names this VM.');
+  return [el('div', { class: 'muted small' }, 'Lines in the ticket audits (TicketLogs) that name this VM, newest first.'),
+    el('div', { class: 'feed' }, ops.map(o => el('div', { class: 'ev' },
+      el('span', { class: 'muted mono' }, o.at ? fmt(o.at) : '—'), ' ', ticketLink(o.ticket), ' ', o.text)))];
+}
+function vmCheckpoints(h) {
+  const head = el('div', { class: 'muted small' }, h ? `From the Hyper-V host, read ${ago(h.at)} · ` : '',
+    el('button', { type: 'button', class: 'ghost sm', 'data-vm-fresh': '1' }, 'Read again'));
+  if (!h) return head;
+  if (h.error) return [head, el('div', { class: 'err' }, h.error)];
+  if (!h.checkpoints.length) return [head, empty('No checkpoints.')];
+  return [head, el('table', { class: 'stages' },
+    el('thead', {}, el('tr', {}, ['Checkpoint', 'Created', 'Parent'].map(x => el('th', {}, x)))),
+    el('tbody', {}, h.checkpoints.map(c => el('tr', { class: c.name === h.current ? 'open' : '' },
+      el('td', {}, c.name === h.current ? el('span', { class: 'dot green' }) : null, c.name, c.name === h.current ? pill('current', 'green') : null),
+      el('td', { class: 'mono' }, fmt(c.created)), el('td', { class: 'muted' }, c.parent || '—')))))];
 }
 
 function progressTab(d) {

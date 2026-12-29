@@ -9,6 +9,7 @@ import * as R from './readers.ts';
 import { SessionHost } from './sessions.ts';
 import { readSettings } from './settings.ts';
 import { ticketDetail } from './detail.ts';
+import { vmHostInfo, vmOperations } from './vmdetail.ts';
 import { drainReviews, endClosedTickets, folders, readPending, reviewLock, runCommand } from './commands.ts';
 
 const cfg = loadConfig();
@@ -161,6 +162,16 @@ const server = http.createServer(async (req, res) => {
     const ticketMatch = /^\/api\/tickets\/([A-Z]+-\d+)$/.exec(url.pathname);
     if (ticketMatch) {
       try { return json(res, 200, ticketDetail(cfg, ticketMatch[1])); } catch (e: any) { return json(res, 404, { error: e.message }); }
+    }
+    const vmMatch = /^\/api\/vms\/([\w.-]{1,40})$/.exec(url.pathname);
+    if (vmMatch) {
+      const name = vmMatch[1].toLowerCase();
+      const vm = (state.vms as any)?.items?.find((v: any) => v.name === name);
+      if (!vm) return json(res, 404, { error: `No VM ${name}.` });
+      try {
+        return json(res, 200, { vm, operations: vmOperations(cfg, name),
+          host: await vmHostInfo(cfg, name, url.searchParams.get('fresh') === '1') });
+      } catch (e: any) { return json(res, 400, { error: e.message }); }
     }
     const logMatch = /^\/api\/sessions\/([\w-]{36})\/log$/.exec(url.pathname);
     if (logMatch) {
