@@ -53,6 +53,19 @@ Not taken (conflicts with my setup)
 - Push after the user's click, PR after QA. My order and gates are in CLAUDE.md and `/ticket-work`.
 - Its copy of the build script. The portal calls the original scripts in place.
 
+### 3.1 Reference: marein/dev-cockpit (public, MIT, Go)
+
+Not usable as is: Linux/macOS only (needs tmux), generic (no ticket, CI queue, VM lease or Jira rules), edits the
+global `~/.claude` config, and shares sessions through no-login links and Slack/Telegram bots.
+Ideas to borrow, by phase:
+- Phase 2: a "job" = a session plus a done criterion; checks run when the session stops and report only done or blocked.
+- Phase 2: a readable copy view of a session's conversation.
+- Phase 3: triggers (cron or event, such as a red build or a ticket going idle) that run a short session and
+  notify; Web Push to the phone.
+- Phase 3: cost panel: spend per session type, model and ticket (from the stream's usage events).
+- Phase 5: message templates with `{{placeholders}}`; `/` skill picker in the message box.
+- Any phase: a setup checklist of what is not configured yet (push, gh account, relay).
+
 ## 4. Architecture
 
 ```
