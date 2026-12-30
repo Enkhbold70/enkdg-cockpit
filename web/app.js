@@ -776,8 +776,11 @@ function prFixBanner(d) {
     dot(ask ? 'amber' : 'blue pulse'),
     el('span', { class: 't' }, el('b', {}, 'pr-status fix'), ` · ${s.status === 'permission' ? 'asks your permission' : ask ? 'waiting for your reply' : 'working'} · last activity ${ago(s.updatedAt)}`,
       !s.live && ask ? el('span', { class: 'muted' }, ' · paused by a cockpit restart; Reply resumes it') : null,
-      ask ? el('span', { class: 'muted' }, ' · its last message asks which drafts to post; open it to read them') : null),
-    el('button', { type: 'button', class: `${ask ? 'primary' : 'ghost'} sm`, 'data-log': s.id, 'data-goto': 'sessions' }, ask ? 'Reply' : 'Open'),
+      // Say what the last reply wants, from its ending (askKind), instead of a fixed guess.
+      s.status === 'permission' ? el('span', { class: 'muted' }, ' · open it to allow or deny')
+        : ask ? el('span', { class: 'muted' }, { open: ' · its last reply asks nothing; Stop it if you are done', choice: ' · its last reply offers a choice; open it and write which one',
+          yesno: ' · its last reply asks for your OK; open it to read what', yesall: ' · its last reply asks for your OK; open it to read what' }[s.ask] || ' · open it to read its last reply') : null),
+    el('button', { type: 'button', class: `${ask && s.ask !== 'open' ? 'primary' : 'ghost'} sm`, 'data-log': s.id, 'data-goto': 'sessions' }, ask && s.ask !== 'open' ? 'Reply' : 'Open'),
     el('button', { type: 'button', class: 'ghost sm danger', 'data-cmd': 'session.stop', 'data-id': s.id, 'data-confirm': 'Stop the pr-status fix session?' }, 'Stop')));
 }
 function renderPrs(d) {
