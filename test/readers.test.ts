@@ -158,3 +158,14 @@ test('a merged PR belongs to the ticket named by its branch, else its title', ()
   assert.equal(ticketOfPr('rpi-12: fix', 'feature/x'), 'RPI-12');
   assert.equal(ticketOfPr('Fix thing', 'main'), undefined);
 });
+
+test('a session that ended its turn with a question is something that needs me; a one-shot is not', async () => {
+  const { needsMe } = await import('../server/readers.ts');
+  const base: any = { stop: { set: false }, queue: { items: [] }, relay: { alive: true }, tickets: { items: [] }, cfg: {} };
+  const at = new Date().toISOString();
+  const out = needsMe({ ...base, sessions: [
+    { title: 'pr-status fix', status: 'waiting', updatedAt: at },
+    { title: 'review x', status: 'waiting', oneShot: true, updatedAt: at },
+    { title: 'old', status: 'waiting', updatedAt: '2020-01-01T00:00:00Z' }] });
+  assert.deepEqual(out.filter(n => n.area === 'Session').map(n => n.text), ['pr-status fix waits for your reply (Sessions)']);
+});

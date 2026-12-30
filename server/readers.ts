@@ -433,12 +433,14 @@ export function needsMe(s: {
   stop: ReturnType<typeof readStop>; queue: Section<QueueEntry[]>; relay: ReturnType<typeof readRelay>;
   tickets: Section<TicketView[]>; schedules?: Section<TaskView[]>; prs?: Section<Record<string, any>>;
   reviews?: Section<ReviewQueueView>; requests?: Section<ReviewRequest[]>;
-  sessions?: { title: string; status: string; pending?: { tool: string } | null }[]; cfg: Config;
+  sessions?: { title: string; status: string; live?: boolean; oneShot?: boolean; updatedAt?: string; pending?: { tool: string } | null }[]; cfg: Config;
 }): NeedItem[] {
   const out: NeedItem[] = [];
   if (s.stop.set) out.push({ level: 'red', area: 'STOP', text: 'bugfix-agent.STOP is set: all agent work is halted.' });
   for (const x of s.sessions ?? []) {
     if (x.status === 'permission') out.push({ level: 'red', area: 'Session', text: `${x.title} needs your permission: ${x.pending?.tool ?? 'tool'}` });
+    // A session whose turn ended asks you something in text (resumable after a restart); one-shots just exit.
+    else if (x.status === 'waiting' && !x.oneShot && Date.now() - Date.parse(x.updatedAt ?? '') < 86400_000) out.push({ level: 'red', area: 'Session', text: `${x.title} waits for your reply (Sessions)` });
     else if (x.status === 'failed') out.push({ level: 'amber', area: 'Session', text: `${x.title} ended unexpectedly` });
   }
   if (s.requests?.error) out.push({ level: 'amber', area: 'Reader', text: `review requests: ${s.requests.error}` });

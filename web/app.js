@@ -93,7 +93,8 @@ function derive() {
     reviewWait: (S.reviews?.items?.approvals?.length || 0) + (S.reviews?.items?.held?.length || 0),
     toReview: (S.requests?.items || []).filter(r => !r.enough && !reviewedAtHead(r)),
     liveSessions: (S.sessions || []).filter(s => s.live),
-    sessionsWaiting: (S.sessions || []).filter(s => s.status === 'permission'),
+    // Asking for a permission, or a live session whose turn ended with a question for you.
+    sessionsWaiting: (S.sessions || []).filter(s => s.status === 'permission' || (s.status === 'waiting' && !s.oneShot && Date.now() - Date.parse(s.updatedAt) < 86400_000)),
     schedBad: (S.schedules?.items || []).filter(t => !t.ok),
     reposDirty: (S.repos?.items || []).filter(r => r.dirty || r.error),
   };
