@@ -465,3 +465,13 @@ table.grid-table td.num, table.grid-table th:nth-child(n+2):nth-child(-n+5) { te
 table.grid-table td.warn { color: var(--amber); font-weight: 600; }
 table.grid-table tr:hover td { background: var(--bg2); }
 .stats .stat .k { white-space: normal; line-height: 1.25; min-height: 2.5em; }table.grid-table td.bad { color: var(--red); }
+.next.steps { background: var(--panel2); border: 1px solid var(--line); color: var(--text); }
+.next.steps ul { margin: 4px 0 0; padding: 0; list-style: none; display: grid; gap: 3px; }
+.next.steps li { position: relative; padding-left: 16px; font-size: 12.5px; line-height: 1.35; }
+.next.steps li::before { content: ""; position: absolute; left: 2px; top: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.next.steps li.ok::before { background: var(--green); }
+.next.steps li.wait::before { background: var(--blue); }
+.next.steps li.me::before { background: var(--amber); }
+.next.steps li.me { font-weight: 600; }
+.next.steps li.todo::before { background: transparent; border: 1.5px solid var(--muted); width: 5px; height: 5px; }.next.steps { display: block; }
+.next.steps > b { display: block; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }

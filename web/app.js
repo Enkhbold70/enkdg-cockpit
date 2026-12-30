@@ -345,13 +345,29 @@ function nextStep(t, q, running) {
   const relayLive = relayRunning();
   const mine = prsWaitingOnMe(t.ticket);
   if (mine.length) return el('div', { class: 'next bad' }, `PR waits on you: ${mine.map(p => `${p.PR} (${p.Needed || p.Next})`).join('; ')}. Resume the ticket to answer.`);
-  const text = q.status === 'DONE' ? 'Done: CI finished and the handoff is complete. Close the ticket.'
-    : q.status === 'READY' ? (relayLive ? 'Package ready: the live /ci-relay will finish the handoff (build note, Pending QA).'
+  if (q.status === 'DONE') return doneSteps(t, q);
+  const text = q.status === 'READY' ? (relayLive ? 'Package ready: the live /ci-relay will finish the handoff (build note, Pending QA).'
       : 'Package ready, but no /ci-relay is live: start it to finish the handoff (build note, Pending QA).')
     : q.status === 'FAILED' ? 'CI failed: resume the ticket to fix it.'
     : q.status === 'RELEASED' ? `CI handed back to the ticket${q.reason ? ` (${q.reason.split(':')[0]})` : ''}: resume it.`
     : null;
   return text ? el('div', { class: `next ${q.status === 'DONE' ? 'done' : ['FAILED', 'RELEASED'].includes(q.status) ? 'bad' : ''}` }, text) : null;
+}
+// After the CI handoff: what is done and what is still open, so "Close" is not read as "finished".
+// The cockpit cannot read Jira, so the QA result is stated as the thing to check, not as a state.
+const openPrsOf = key => (S.prs?.items?.mine || []).filter(p => p.Ticket === key);
+function doneSteps(t, q) {
+  const prs = openPrsOf(t.ticket);
+  const step = (state, text) => el('li', { class: state }, text);
+  const inst = q.installer?.version ? `installer ${String(q.installer.version).trim()}` : 'the installer';
+  return el('div', { class: 'next steps' }, el('b', {}, 'Next steps'), el('ul', {},
+    step('ok', `Handed to QA: build #${q.package?.number ?? '?'} passed, ${inst} posted, Jira moved to Pending QA.`),
+    S.prs ? (prs.length
+      ? prs.map(p => step(p.WaitingOn === 'me' ? 'me' : 'wait', `${p.PR} is still open: ${p.Needed || p.Next || 'waiting'}${p.WaitingOn === 'me' ? '' : ' (nothing for you to do)'}.`))
+      : step('ok', 'All PRs of this ticket are merged; the line builds below must pass.')) : null,
+    step('wait', `QA tests ${inst}. Check Jira for the result: Failed QA means resume the ticket.`),
+    step('todo', prs.length ? 'Close only after the PRs merge and QA passes. Closing marks the run done; it does not touch the PR or Jira.'
+      : 'Close once QA passes. Closing marks the run done; it does not touch the PR or Jira.')));
 }
 // My open PRs for the ticket whose next move is mine (pr-status: WaitingOn "me").
 const prsWaitingOnMe = key => (S.prs?.items?.mine || []).filter(p => p.Ticket === key && p.WaitingOn === 'me');
@@ -380,7 +396,7 @@ function cardActions(t, q, running) {
     'data-confirm': `Open a new terminal window running:\n\n/ticket-work ${t.ticket} --resume\n\nIt loads the ticket's notes and audit and continues from the first stage not yet proven, exactly as Start-Ticket.ps1 -Launch does.` }, 'Resume');
   // A reviewer waits on an answer: closing now would drop the session that should reply.
   if (prsWaitingOnMe(t.ticket).length) { resume.className = 'primary sm'; return [resume]; }
-  if (q?.status === 'DONE') return [btn('primary', { 'data-cmd': 'ticket.close', 'data-ticket': t.ticket,
+  if (q?.status === 'DONE') return [btn(openPrsOf(t.ticket).length ? 'ghost' : 'primary', { 'data-cmd': 'ticket.close', 'data-ticket': t.ticket,
     'data-confirm': `Close ${t.ticket}?\n\nRuns /tickets finish ${t.ticket} here, under Sessions (no terminal window). Its finished session still owns the ticket, so it asks for your yes to take it over; you answer in its reply box. Then it runs Stop-Ticket: the ticket is marked done and its VM lease released, and the session ends by itself. Worktrees, branches, the PR and Jira are not touched.` }, 'Close')];
   // Never reached CI and idle a day: an abandoned run you may close (the server checks the same).
   if (!q && (t.idleHours ?? 0) >= 24) return [btn('ghost', { 'data-cmd': 'ticket.close', 'data-ticket': t.ticket,
