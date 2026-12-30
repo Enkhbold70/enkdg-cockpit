@@ -473,4 +473,6 @@ a.dkv:hover { background: var(--bg2); text-decoration: none; }
 @media (max-width: 820px) { .dash { grid-template-columns: minmax(0, 1fr); } .flow { grid-template-columns: minmax(0, 1fr); } }.flow-col.none { background: transparent; border-style: dashed; }
 .flow-empty { color: var(--muted); font-size: 12px; padding: 6px 2px; }
 .cbar.cut { position: relative; }
-.cbar.cut::after { content: ""; position: absolute; right: 10px; top: -2px; bottom: -2px; width: 4px; background: var(--panel); transform: skewX(-20deg); }
+.cbar.cut::after { content: ""; position: absolute; right: 10px; top: -2px; bottom: -2px; width: 4px; background: var(--panel); transform: skewX(-20deg); }.fix-banner { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; border-left: 3px solid var(--blue); }
+.fix-banner.ask { border-left-color: var(--amber); background: var(--amber-soft); }
+.fix-banner .t { flex: 1; min-width: 0; }
