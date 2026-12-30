@@ -8,6 +8,7 @@ import type { SessionHost, SessionKind } from './sessions.ts';
 import { readRelayHost, relayStep, writeRelayHost } from './relayhost.ts';
 import { closeWindow } from './windows.ts';
 import { deleteProject, saveProject, toggleMilestone } from './projects.ts';
+import { addWait, removeWait } from './waits.ts';
 
 export const pauseFile = (cfg: Config, ticket: string) => path.join(cfg.stateDir, 'tickets', `${ticket}.pause`);
 const relayCtx = (ctx: Ctx) => ({ cfg: ctx.cfg, host: ctx.host, dataDir: ctx.dataDir, terminal: ctx.relay });
@@ -359,6 +360,8 @@ export const COMMANDS: Record<string, Command> = {
       return { ticket, ...(await (ctx.closeWindow ?? closeWindow)(a.pid, ticket)) };
     },
   },
+  'ticket.wait.add': { confirm: false, run(ctx, p) { return addWait(ctx.dataDir, p); } },
+  'ticket.wait.remove': { confirm: true, run(ctx, p) { removeWait(ctx.dataDir, ticketKey(p), Number(p.index)); } },
   'project.save': {
     confirm: false,
     run(ctx, p) { const r = saveProject(ctx.dataDir, p, folders(ctx.cfg)); return { id: r.id }; },

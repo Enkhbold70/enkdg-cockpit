@@ -320,19 +320,64 @@ function ticketCard(t, queue) {
       t.vm ? pill(`VM ${t.vm}`, 'amber') : null, q ? pill(`CI ${q.status}`, qcls) : null),
     // One ticket per row: where the run is on the left, what happens next on the right.
     (() => {
-      const next = nextStep(t, q, running);
-      return el('div', { class: 'tc-body' + (next ? '' : ' solo') },
+      const next = nextStep(t, q, running), waits = t.status === 'active' ? waitBlock(t) : null;
+      return el('div', { class: 'tc-body' + (next || waits ? '' : ' solo') },
         el('div', { class: 'tc-main' },
           t.error ? el('div', { class: 'err' }, t.error) : null,
           t.status === 'active' || running ? runLine(t) : null,
           timeline(t),
           t.audit?.last?.length ? el('div', { class: 'last', title: t.audit.last.join('\n') }, t.audit.last.at(-1)) : null,
           t.status === 'active' ? lineBuilds(t.ticket) : null),
-        next ? el('div', { class: 'tc-side' }, next) : null);
+        next || waits ? el('div', { class: 'tc-side' }, waits, next) : null);
     })(),
     el('div', { class: 'foot' },
       el('span', {}, [`Updated ${ago(t.lastActivity || t.audit?.updated || t.updated)}`, t.idleHours != null && `idle ${t.idleHours} h`].filter(Boolean).join(' · ')),
-      el('span', { class: 'actions' }, cardActions(t, q, running))));
+      el('span', { class: 'actions' }, t.status === 'active' ? el('button', { type: 'button', class: 'ghost sm', 'data-wait-for': t.ticket,
+        title: 'Record what this ticket waits on outside itself (another ticket or PR)' }, 'Waits on…') : null, cardActions(t, q, running))));
+}
+// ---------------------------------------------------------------- waits: what a ticket needs from outside itself
+// E.g. RPI-2228 waits on RPI-2089's PR: the card follows that PR to its merge and the line build, then says what to do.
+const waitsOf = key => S?.waits?.items?.[key] || [];
+function waitState(w) {
+  const open = (S.prs?.items?.mine || []).find(p => p.PR === w.pr) || (S.requests?.items || []).find(r => r.pr === w.pr);
+  const mergedList = Object.values(S.lines?.items || {}).flat();
+  const merged = w.pr ? mergedList.find(m => m.pr === w.pr) : w.on ? (S.lines?.items?.[w.on] || [])[0] : null;
+  if (merged) {
+    const b = merged.builds.find(x => /installers/i.test(x.context)) || merged.builds[0];
+    return { phase: b?.state === 'SUCCESS' ? 'built' : b && b.state !== 'PENDING' ? 'buildfail' : 'building', merged, build: b };
+  }
+  if (open) return { phase: 'open', open };
+  return { phase: prsKnown() ? 'unknown' : 'nodata' };
+}
+// Open = the thing it waits for has not happened yet (no green line build with it).
+const waitOpen = w => waitState(w).phase !== 'built';
+function waitBlock(t) {
+  const list = waitsOf(t.ticket);
+  if (!list.length) return null;
+  const step = (state, ...kids) => el('li', { class: state }, ...kids);
+  return el('div', { class: 'next steps waits' }, el('b', {}, 'Waits on'), list.map((w, i) => {
+    const st = waitState(w), j = w.on ? jiraOf(w.on) : null;
+    const prLinkEl = w.pr ? (st.open?.Url || st.open?.url || st.merged?.url ? el('a', { href: st.open?.Url || st.open?.url || st.merged.url }, w.pr) : w.pr) : null;
+    const rows = [];
+    rows.push(step('me', el('div', {}, w.on ? el('b', {}, w.on) : null, w.on && j?.status ? ` (Jira: ${j.status})` : '', w.on ? ': ' : '', w.why),
+      el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'ticket.wait.remove', 'data-ticket': t.ticket, 'data-index': String(i),
+        'data-confirm': `Remove this wait from ${t.ticket}?\n\n${w.on || w.pr}: ${w.why}` }, 'Remove')));
+    if (st.phase === 'open') {
+      const p = st.open, mine = p.WaitingOn === 'me';
+      rows.push(step(mine ? 'me' : 'wait', prLinkEl, ` is open: ${p.Needed || p.Next || (p.approvedBy ? `${p.devApprovals ?? p.approvedBy.length} approval(s)` : 'waiting')}`,
+        mine ? '' : '. Not your move: it merges once a second reviewer approves.'));
+      rows.push(step('todo', `After it merges: the ${p.Base || p.base || 'line'} build has to pass, then QA retests ${t.ticket} on that build.`));
+    } else if (st.phase === 'building' || st.phase === 'buildfail' || st.phase === 'built') {
+      const b = st.build, m = st.merged;
+      rows.push(step('ok', prLinkEl || w.on, ` merged into ${m.base} ${fmt(m.mergedAt)}.`));
+      rows.push(step(st.phase === 'built' ? 'ok' : st.phase === 'buildfail' ? 'me' : 'wait',
+        b?.url ? el('a', { href: b.url }, `${m.base} build #${b.number ?? '?'}`) : `${m.base} build`,
+        st.phase === 'built' ? ' passed: it carries the fix.' : st.phase === 'buildfail' ? ` ${b.state.toLowerCase()}: check the build.` : b ? ' is running.' : ' has not started yet.'));
+      if (st.phase === 'built') rows.push(step('me', el('b', {}, `Ask QA to retest ${t.ticket}`), ` on the ${m.base} build #${b?.number ?? '?'} (or later), then remove this wait.`));
+    } else rows.push(step('wait', st.phase === 'nodata' ? (!S.prs ? 'Reading PR status from GitHub…' : 'PR status unknown: GitHub could not be read.')
+      : `${w.pr || w.on} is not among my open or recently merged PRs; check it on GitHub.`));
+    return el('ul', {}, rows);
+  }));
 }
 // The latest run's stages as one bar: width by minutes, colour by result; folded so the card stays short.
 const STAGE_CLS = { PASS: 'green', DONE: 'green', OK: 'green', OPEN: 'blue', BLOCKED: 'amber', FAIL: 'red', FAILED: 'red', SKIP: '', SKIPPED: '' };
@@ -402,7 +447,7 @@ function doneSteps(t, q) {
       el('b', {}, 'This is the build QA installs'), '; Release gets its own build only after the merge.'),
     q.installer?.path ? el('div', { class: 'path' }, el('code', { title: q.installer.path }, q.installer.path),
       el('button', { type: 'button', class: 'ghost sm', 'data-copy': q.installer.path, title: 'Copy the installer path' }, icon('copy'), 'Copy')) : null));
-  if (!prsKnown()) steps.push(step('wait', 'PR status unknown: GitHub could not be read. It shows again once GitHub answers.'));
+  if (!prsKnown()) steps.push(step('wait', !S.prs ? 'Reading PR status from GitHub…' : 'PR status unknown: GitHub could not be read. It shows again once GitHub answers.'));
   else {
     const asOf = S.prs.dataAt ? ` (as of ${fmt(S.prs.dataAt)}; GitHub could not be read since)` : '';
     for (const p of open) steps.push(step(p.WaitingOn === 'me' ? 'me' : 'wait', p.Url ? el('a', { href: p.Url }, p.PR) : p.PR,
@@ -417,6 +462,9 @@ function doneSteps(t, q) {
   const round = roundOf(t.ticket);
   if (!jiraReady()) steps.push(step('wait', `QA tests ${inst}. The cockpit cannot read Jira yet: run scripts\\Set-JiraToken.ps1 once, then the QA result shows here.`));
   else if (!j?.status) steps.push(step('wait', j?.error ? `Jira: ${j.error}.` : 'Reading Jira…'));
+  else if (j.status === 'Failed QA' && waitsOf(t.ticket).some(waitOpen)) steps.push(step('wait', el('div', {}, el('b', {}, 'QA failed, as expected for now: '),
+      `the fix it needs is not on this build yet (see Waits on). No new round: QA retests once that build exists.`),
+    j.comment ? el('div', { class: 'muted small' }, `${j.comment.author}, ${fmt(j.comment.at)}: “${j.comment.text}”`) : null));
   else if (j.status === 'Failed QA') steps.push(step('me', el('div', {}, el('b', {}, `QA failed${round > 2 ? ` again (${j.failedQa} times)` : ''}. `),
       j.comment ? `${j.comment.author}, ${fmt(j.comment.at)}: “${j.comment.text}”` : 'Read the QA comment in Jira.'),
     el('div', { class: 'muted small' }, `Round ${round} reads that comment, takes Repair (Failed QA → In Development) and fixes it on the same branch and PR, then CI and QA run again.`),
@@ -427,7 +475,7 @@ function doneSteps(t, q) {
   // Finish run only marks the cockpit run done (Stop-Ticket); it is the last step, after merge and QA.
   // Never "QA passed" without reading Jira: unknown QA keeps the button plain and the reason in its confirmation.
   const qaDone = j?.category === 'done', blocked = !prsKnown() || open.length > 0 || !qaDone;
-  const why = !prsKnown() ? 'PR status unknown' : open.length ? 'a PR is still open' : !jiraReady() ? 'the QA result is not visible here; check Jira first' : !qaDone ? 'QA has not passed yet' : '';
+  const why = !prsKnown() ? (!S.prs ? 'PR status still loading' : 'PR status unknown') : open.length ? 'a PR is still open' : !jiraReady() ? 'the QA result is not visible here; check Jira first' : !qaDone ? 'QA has not passed yet' : '';
   steps.push(step(blocked ? 'todo' : 'me', el('div', {}, el('b', {}, 'Finish the run'), blocked ? ` after the merge and QA pass (${why}).` : ' now: PRs merged and QA passed.',
     el('span', { class: 'muted small' }, ' It marks the run done and frees its VM lease; the branch, PR and Jira are not touched.')),
     el('button', { type: 'button', class: `${blocked ? 'ghost' : 'primary'} sm`, 'data-cmd': 'ticket.close', 'data-ticket': t.ticket,
@@ -1083,6 +1131,7 @@ document.addEventListener('click', async e => {
     : ds.cmd === 'pr.fix' ? {}
     : ds.cmd === 'ticket.launch' ? { ticket: ds.ticket, resume: ds.resume === '1' }
     : ['ticket.close', 'ticket.pause', 'ticket.unpause', 'ticket.closeWindow'].includes(ds.cmd) ? { ticket: ds.ticket }
+    : ds.cmd === 'ticket.wait.remove' ? { ticket: ds.ticket, index: Number(ds.index) }
     : ds.cmd === 'project.delete' ? { id: ds.id }
     : ds.cmd === 'project.milestone' ? { id: ds.id, index: Number(ds.index) }
     : ds.cmd === 'relay.launch' || ds.cmd === 'relay.tick' ? {}
@@ -1192,6 +1241,26 @@ $('session-form').addEventListener('submit', async e => {
     openLogs.add(r.session);
     f.reset(); toggleForm('session-form', 'session-new', 'New session', 'title');
     toast('Session started. Its progress is below.');
+  } catch (err) { toast(err.message, true); }
+});
+
+// "Waits on…" from a card: one form above the cards, filled with that ticket.
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-wait-for]');
+  if (!b) return;
+  const f = $('wait-form');
+  f.reset(); f.hidden = false; f.elements.namedItem('ticket').value = b.dataset.waitFor;
+  f.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); f.elements.namedItem('on').focus();
+});
+$('wait-cancel').addEventListener('click', () => { $('wait-form').hidden = true; });
+$('wait-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.currentTarget, submit = f.querySelector('[type=submit]');
+  if (submit.disabled) return;
+  try {
+    await busy(submit, () => command('ticket.wait.add', Object.fromEntries(new FormData(f).entries()), false));
+    toast(`Saved: ${f.elements.namedItem('ticket').value} waits on ${f.elements.namedItem('on').value || f.elements.namedItem('pr').value}.`);
+    f.reset(); f.hidden = true;
   } catch (err) { toast(err.message, true); }
 });
 

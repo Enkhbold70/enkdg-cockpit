@@ -64,3 +64,16 @@ test('Failed QA in Jira asks for the next round', () => {
     jira: { at: '', items: { 'RPI-9': { status: 'Failed QA', failedQa: 1, comment: { author: 'QA', at: '', text: 'still blank' } } } } });
   assert.equal(needs[0].text, 'Failed QA (QA: still blank): start round 2 from its card');
 });
+
+test('a ticket can wait on another ticket or PR, and the wait can be removed', async () => {
+  const { addWait, readWaits, removeWait } = await import('../server/waits.ts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enkdg-wait-'));
+  assert.throws(() => addWait(dir, { ticket: '2228', on: '2228', why: 'x' }), /itself/);
+  assert.throws(() => addWait(dir, { ticket: '2228', why: 'x' }), /Name the ticket or PR/);
+  assert.throws(() => addWait(dir, { ticket: '2228', pr: 'not a pr', why: 'x' }), /repo#123/);
+  addWait(dir, { ticket: '2228', on: 'rpi-2089', pr: 'rp-dev-server#66', why: 'fix is on RPI-2089' });
+  assert.deepEqual(Object.keys(readWaits(dir).items), ['RPI-2228']);
+  assert.equal(readWaits(dir).items['RPI-2228'][0].on, 'RPI-2089');
+  removeWait(dir, 'RPI-2228', 0);
+  assert.deepEqual(readWaits(dir).items, {});
+});

@@ -16,6 +16,7 @@ import { hostedRelay, readRelayHost, relayStep } from './relayhost.ts';
 import { LabRunner } from './labruns.ts';
 import { readHealth } from './health.ts';
 import { readProjects } from './projects.ts';
+import { readWaits } from './waits.ts';
 
 const cfg = loadConfig();
 const DATA = path.join(ROOT, 'data');
@@ -88,13 +89,15 @@ function refreshFiles() {
   state.reviewPending = readPending(DATA);
   state.launches = recentLaunches();
   state.projects = readProjects(DATA);
+  state.waits = readWaits(DATA);
   state.jiraSite = cfg.jiraSite ?? null;
   state.modelChoices = cfg.modelChoices;
   state.defaultModel = (cfg.models.free ?? cfg.models.default).model;
 }
 type AsyncKey = 'repos' | 'schedules' | 'prs' | 'requests' | 'settings' | 'agents' | 'lines' | 'health' | 'jira';
 // Tickets the Jira view follows: every ticket manifest, plus the tickets projects list.
-const jiraKeys = () => [...(state.tickets?.items ?? []).map((t: any) => t.ticket), ...(state.projects?.items ?? []).flatMap((p: any) => p.tickets)];
+const jiraKeys = () => [...(state.tickets?.items ?? []).map((t: any) => t.ticket), ...(state.projects?.items ?? []).flatMap((p: any) => p.tickets),
+  ...Object.values(state.waits?.items ?? {}).flat().map((w: any) => w.on).filter(Boolean)];
 const ASYNC: Record<AsyncKey, () => Promise<unknown>> = {
   repos: () => R.readRepos(cfg), schedules: () => R.readSchedules(cfg), prs: () => R.readPrs(cfg), requests: () => R.readReviewRequests(cfg),
   settings: async () => readSettings(cfg), agents: () => R.readTicketAgents(cfg), lines: () => R.readLineBuilds(cfg),
@@ -180,7 +183,7 @@ const server = http.createServer(async (req, res) => {
           agents: () => (state.agents as any)?.items ?? {}, relay: () => (state.agents as any)?.relay, labs, checkpoints },
           String(b.id ?? ''), b.params ?? {}, b.confirmed === true);
         // A project's new ticket gets its Jira status at once; a closed window drops off at the next scan.
-        if (String(b.id).startsWith('project.')) void refreshAsync('jira');
+        if (String(b.id).startsWith('project.') || b.id === 'ticket.wait.add') void refreshAsync('jira');
         if (b.id === 'ticket.closeWindow') void refreshAsync('agents');
         publish();
         return json(res, 200, r);

@@ -76,6 +76,16 @@
             <div class="actions"><button class="primary" type="submit">Open terminal window</button>
               <button class="ghost" type="button" id="ticket-cancel">Cancel</button></div>
           </form>
+          <form id="wait-form" class="form" hidden autocomplete="off">
+            <div class="grid">
+              <label>Ticket <input name="ticket" required readonly></label>
+              <label>Waits on ticket <input name="on" placeholder="RPI-2089"></label>
+              <label>PR <input name="pr" placeholder="rp-dev-server#66"></label>
+            </div>
+            <label>Why <textarea name="why" rows="2" maxlength="500" required placeholder="e.g. Scheduler event replication fails on Release/2.5.6 until RPI-2089 merges; QA retests on the next 2.5.6 build."></textarea></label>
+            <div class="actions"><button class="primary" type="submit">Save</button>
+              <button class="ghost" type="button" id="wait-cancel">Cancel</button></div>
+          </form>
           <datalist id="lines"></datalist>
           <div id="tickets-active" class="cards rows"></div>
           <details id="tickets-idle-wrap" class="fold">

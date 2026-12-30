@@ -544,3 +544,7 @@ table.grid-table tr:hover td { background: var(--bg2); }
 @media (max-width: 980px) { .tc-body { grid-template-columns: minmax(0, 1fr); } }
 .tl-seg.amber { background: var(--amber); }
 .tl-list li.amber .n { color: var(--amber); font-weight: 600; }
+.next.steps.waits { background: var(--amber-soft); border-color: transparent; margin-bottom: 8px; }
+.next.steps.waits ul + ul { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.next.steps.waits li:first-child { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; }
+.next.steps.waits li:first-child > button { margin-top: 0; flex: none; }
