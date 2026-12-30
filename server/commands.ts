@@ -4,6 +4,9 @@ import path from 'node:path';
 import { type Config, ROOT, readJson } from './core.ts';
 import { readRelay, readStop, type ReviewRequest } from './readers.ts';
 import type { SessionHost, SessionKind } from './sessions.ts';
+import { readRelayHost, relayStep, writeRelayHost } from './relayhost.ts';
+
+const relayCtx = (ctx: Ctx) => ({ cfg: ctx.cfg, host: ctx.host, dataDir: ctx.dataDir, terminal: ctx.relay });
 
 export interface Ctx {
   cfg: Config; host: SessionHost; dataDir: string; requests?: () => ReviewRequest[];
@@ -132,11 +135,35 @@ export const COMMANDS: Record<string, Command> = {
       if (relay.alive) throw new Error(`A /ci-relay session is already live (heartbeat ${relay.ageMinutes} min ago).`);
       const proc = ctx.relay?.();
       if (proc) throw new Error(`A /ci-relay window is already open (PID ${proc.pid}).`);
+      if (readRelayHost(ctx.dataDir).enabled) throw new Error('The cockpit hosts the relay; turn hosting off before opening a terminal relay.');
       const last = launched.get('ci-relay');
       if (last && Date.now() - last < 120_000) throw new Error('/ci-relay was opened less than 2 minutes ago; check its window.');
       launched.set('ci-relay', Date.now());
       try { return { prompt: '/ci-relay', output: await openClaude(ctx, 'ci-relay', '/ci-relay') }; }
       catch (e) { launched.delete('ci-relay'); throw e; }
+    },
+  },
+  // The cockpit runs "/ci-relay tick" itself every 10 minutes while the queue has work (relayhost.ts).
+  'relay.host': {
+    confirm: true,
+    run(ctx, p) {
+      const on = p.on === true;
+      if (on) {
+        notStopped(ctx);
+        const proc = ctx.relay?.();
+        if (proc) throw new Error(`A terminal /ci-relay window is open (PID ${proc.pid}); close it first so only one relay runs.`);
+      }
+      writeRelayHost(ctx.dataDir, { ...readRelayHost(ctx.dataDir), enabled: on, lastSkip: undefined });
+      return { enabled: on, step: on ? relayStep(relayCtx(ctx)) : undefined };
+    },
+  },
+  'relay.tick': {
+    confirm: true,
+    run(ctx) {
+      notStopped(ctx);
+      const r = relayStep(relayCtx(ctx), true);
+      if (r.skip) throw new Error(`No tick: ${r.skip}.`);
+      return { session: r.ticked };
     },
   },
   'session.free': {

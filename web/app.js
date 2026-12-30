@@ -133,7 +133,8 @@ window.addEventListener('hashchange', showView);
 
 function renderStatus() {
   const r = S.relay || {};
-  const relay = r.alive ? ['green', `Relay alive · ${r.ageMinutes} min`] : ['amber', r.never ? 'Relay not running' : 'Relay stale'];
+  const relay = S.relayHost?.enabled ? ['green', S.relayHost.session?.live ? 'Relay tick running' : 'Relay hosted here']
+    : r.alive ? ['green', `Relay alive · ${r.ageMinutes} min`] : ['amber', r.never ? 'Relay not running' : 'Relay stale'];
   fill('status',
     el('div', { class: 'row' }, dot(S.stop?.set ? 'red' : 'green'), el('span', {}, S.stop?.set ? 'STOP is set' : 'No STOP')),
     el('div', { class: 'row', title: r.error }, dot(relay[0]), el('span', {}, relay[1])),
@@ -192,7 +193,7 @@ const closingOf = key => {
   if (s) return { hosted: s, started: s.createdAt };
   return agentOf(key)?.kind === 'close' ? agentOf(key) : null;
 };
-const relayRunning = () => !!S.relay?.alive || !!S.agents?.relay || justOpened('ci-relay');
+const relayRunning = () => !!S.relayHost?.enabled || !!S.relay?.alive || !!S.agents?.relay || justOpened('ci-relay');
 function runLine(t) {
   const a = agentOf(t.ticket), st = t.stage, closing = closingOf(t.ticket);
   const stage = st ? `${st.name}${st.status === 'OPEN' ? '' : ` · ${st.status}`}${st.start && st.status === 'OPEN' ? ` · ${ago(st.start).replace(' ago', '')} in this stage` : ''}` : null;
@@ -371,13 +372,34 @@ function renderCi(d) {
   $('ci-count').textContent = `${d.queueOpen.length} open`;
   if (!sec.items.length) return fill('ci-list', errLine(sec), empty('The CI queue is empty.'));
   const firstClosed = sec.items.find(e => e.status === 'DONE');
-  // The relay watches builds too, so offer it whenever open entries exist and no relay is live.
-  const relayBar = d.queueOpen.length > 0 && !relayRunning() ? el('div', { class: 'toolbar' },
-    pill(S.relay?.never ? 'Relay not running' : 'Relay stale', 'amber'),
+  fill('ci-list', errLine(sec), relayPanel(d), sec.items.flatMap(e => [e === firstClosed ? el('div', { class: 'divider muted small' }, 'Finished') : null, ciEntry(e)]));
+}
+// Who runs the relay: hosted here (a "/ci-relay tick" session every 10 minutes while the queue has work),
+// a terminal window, or nobody.
+function relayPanel(d) {
+  const h = S.relayHost || {}, s = h.session;
+  const hostBtn = on => el('button', { type: 'button', class: `${on ? 'primary' : 'ghost'} sm`, 'data-cmd': 'relay.host', 'data-on': on ? '1' : '',
+    'data-confirm': on
+      ? 'Host the CI relay in the cockpit?\n\nEvery 10 minutes, while the CI queue has an entry to handle, the cockpit runs "/ci-relay tick" as a session under Sessions (same skill, auto permission mode as the terminal relay). It never runs while STOP is set, while a terminal relay is open, or while another relay\'s heartbeat is fresh.'
+      : 'Stop hosting the relay here? A tick that is running finishes; no new ticks start.' }, on ? 'Host it here' : 'Turn off');
+  if (h.error) return el('div', { class: 'toolbar' }, pill('Relay host unreadable', 'red'), el('span', { class: 'muted small' }, h.error));
+  if (h.enabled) return el('div', { class: 'toolbar relay' },
+    el('span', { class: `dot ${s?.live ? 'blue pulse' : 'green'}` }),
+    el('span', {}, el('b', {}, s?.live ? 'Relay tick running here' : 'Relay hosted here'),
+      el('span', { class: 'muted small' }, ` · ${[h.lastTick && `last tick ${ago(h.lastTick)}`, !s?.live && h.lastSkip && h.lastSkip !== 'off' && `idle: ${h.lastSkip}`].filter(Boolean).join(' · ') || 'no tick yet'}`)),
+    s ? el('button', { type: 'button', class: 'ghost sm', 'data-log': s.id, 'data-goto': 'sessions' }, 'Log') : null,
+    s?.live ? null : el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'relay.tick',
+      'data-confirm': 'Run "/ci-relay tick" now instead of waiting for the next 10-minute tick?' }, 'Tick now'),
+    hostBtn(false));
+  if (S.relay?.alive || S.agents?.relay) return el('div', { class: 'toolbar relay' }, el('span', { class: 'dot green' }),
+    el('span', {}, el('b', {}, 'Relay in a terminal window'), el('span', { class: 'muted small' }, S.relay?.ageMinutes != null ? ` · heartbeat ${S.relay.ageMinutes} min ago` : '')));
+  if (!d.queueOpen.length) return el('div', { class: 'toolbar relay' }, el('span', { class: 'dot' }),
+    el('span', { class: 'muted small' }, 'No relay running; nothing in the queue needs one.'), hostBtn(true));
+  return el('div', { class: 'toolbar relay warn' }, pill(S.relay?.never ? 'Relay not running' : 'Relay stale', 'amber'),
     el('span', { class: 'muted small' }, `${d.queueOpen.length} open ${d.queueOpen.length === 1 ? 'entry needs' : 'entries need'} /ci-relay to finish`),
-    el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'relay.launch',
-      'data-confirm': 'Open a new terminal window running /ci-relay?\n\nIt finishes every ticket handed to the CI queue (build note, development result, Pending QA). Only one relay may be live; the cockpit refuses if one is.' }, 'Run /ci-relay')) : null;
-  fill('ci-list', errLine(sec), relayBar, sec.items.flatMap(e => [e === firstClosed ? el('div', { class: 'divider muted small' }, 'Finished') : null, ciEntry(e)]));
+    hostBtn(true),
+    el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'relay.launch',
+      'data-confirm': 'Open a new terminal window running /ci-relay?\n\nIt finishes every ticket handed to the CI queue (build note, development result, Pending QA). Only one relay may be live; the cockpit refuses if one is.' }, 'Terminal window'));
 }
 function ciEntry(e) {
   {
@@ -767,6 +789,12 @@ async function command(id, params, confirmed) {
   return body;
 }
 $('prs-filter').addEventListener('input', e => { prQuery = e.target.value.trim().toLowerCase(); render(); });
+// "/" focuses the PR search when the Pull requests view is open and no field has focus; Esc clears it.
+document.addEventListener('keydown', e => {
+  const f = $('prs-filter');
+  if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') && f.offsetParent) { e.preventDefault(); f.focus(); }
+  else if (e.key === 'Escape' && document.activeElement === f) { f.value = ''; prQuery = ''; f.blur(); render(); }
+});
 document.querySelector('#drawer .drawer-head .icon-btn').replaceChildren(icon('x'));
 document.addEventListener('click', e => {
   if (e.target.closest('[data-drawer-close]')) return closeDrawer();
@@ -815,7 +843,8 @@ document.addEventListener('click', async e => {
     : ds.cmd === 'pr.fix' ? {}
     : ds.cmd === 'ticket.launch' ? { ticket: ds.ticket, resume: ds.resume === '1' }
     : ds.cmd === 'ticket.close' ? { ticket: ds.ticket }
-    : ds.cmd === 'relay.launch' ? {}
+    : ds.cmd === 'relay.launch' || ds.cmd === 'relay.tick' ? {}
+    : ds.cmd === 'relay.host' ? { on: ds.on === '1' }
     : ds.cmd === 'session.send' ? { id: ds.id, text: [ds.text, drafts.get(ds.id)?.trim()].filter(Boolean).join('. ') }
     : ds.cmd.startsWith('stop.') ? {}
     : { id: ds.id };
@@ -832,6 +861,8 @@ document.addEventListener('click', async e => {
       : ds.cmd === 'ticket.launch' ? `Terminal window opened: ${r.prompt}`
       : ds.cmd === 'ticket.close' ? `${ds.ticket} is closing under Sessions: press Answer on its card when it asks.`
       : ds.cmd === 'relay.launch' ? 'Terminal window opened: /ci-relay'
+      : ds.cmd === 'relay.host' ? (r.enabled ? `Relay hosted here${r.step?.ticked ? ': first tick started.' : r.step?.skip ? ` (idle: ${r.step.skip}).` : '.'}` : 'Relay hosting turned off.')
+      : ds.cmd === 'relay.tick' ? 'Relay tick started under Sessions.'
       : ds.cmd === 'session.send' ? 'Sent.' : 'Done.');
     if (ds.cmd === 'session.send') drafts.delete(ds.id);
     // Bridge the gap until the next process scan (15 s) sees the new window.

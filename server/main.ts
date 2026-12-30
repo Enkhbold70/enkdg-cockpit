@@ -12,6 +12,7 @@ import { ticketDetail } from './detail.ts';
 import { vmHostInfo, vmOperations } from './vmdetail.ts';
 import { repoDetail } from './repodetail.ts';
 import { drainReviews, endClosedTickets, folders, readPending, reviewLock, runCommand } from './commands.ts';
+import { hostedRelay, readRelayHost, relayStep } from './relayhost.ts';
 
 const cfg = loadConfig();
 const DATA = path.join(ROOT, 'data');
@@ -103,6 +104,10 @@ let lastSent = '';
 function snapshot() {
   try { refreshFiles(); } catch (e: any) { state.fileError = e.message; }
   state.sessions = host.sessions.map(s => ({ ...s, env: undefined, live: host.isLive(s) }));
+  try {
+    const rh = readRelayHost(DATA), s = hostedRelay({ cfg, host, dataDir: DATA }, rh);
+    state.relayHost = { ...rh, session: s ? { id: s.id, status: s.status, live: host.isLive(s), updatedAt: s.updatedAt } : null };
+  } catch (e: any) { state.relayHost = { enabled: false, error: e.message }; }
   state.needs = R.needsMe({ ...(state as any), cfg });
   state.refreshing = [...busy].filter(k => k !== 'agents' && k !== 'lines');   // a 15 s poll, not worth a banner
   return state;
@@ -220,5 +225,7 @@ server.listen(PORT, '127.0.0.1', () => {
     catch (e: any) { console.error('review queue:', e.message); }
     try { endClosedTickets({ cfg, host, dataDir: DATA }); }
     catch (e: any) { console.error('close sessions:', e.message); }
+    try { if (relayStep({ cfg, host, dataDir: DATA, terminal: () => (state.agents as any)?.relay }).ticked) publish(); }
+    catch (e: any) { console.error('relay host:', e.message); }
   }, 20_000);
 });
