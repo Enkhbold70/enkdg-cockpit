@@ -311,19 +311,25 @@ function ticketCard(t, queue) {
   const idle = t.status === 'active' && (t.idleHours ?? 0) >= 24;
   const accent = t.status !== 'active' ? 'brand2' : idle ? 'amber' : 'brand';
   const qcls = q ? (['FAILED', 'RELEASED'].includes(q.status) ? 'red' : q.actionable ? 'amber' : ['READY', 'DONE'].includes(q.status) ? 'green' : 'blue') : '';
-  return el('div', { class: 'card clickable', style: `--accent: var(--${accent})`, 'data-ticket': t.ticket, title: 'Open progress and activity' },
+  return el('div', { class: 'card clickable ticket-row', style: `--accent: var(--${accent})`, 'data-ticket': t.ticket, title: 'Open progress and activity' },
     el('div', { class: 'head' }, el('span', { class: 'key' }, t.ticket), t.line ? pill(t.line.replace(/^Release\//, 'R/'), 'brand') : null,
       pill(idle ? 'idle' : t.status, t.status === 'active' ? (idle ? 'amber' : 'blue') : ''), jiraPill(t.ticket),
       roundOf(t.ticket) > 1 ? pill(`Round ${roundOf(t.ticket)}`, 'amber', `QA failed ${jiraOf(t.ticket).failedQa} time(s); round ${roundOf(t.ticket)} fixes what QA found.`) : null),
     el('div', { class: 'tags' },
       t.repos.map(r => el('span', { class: 'branch', title: r.path }, el('span', { class: 'r' }, r.name), r.branch || '?')),
       t.vm ? pill(`VM ${t.vm}`, 'amber') : null, q ? pill(`CI ${q.status}`, qcls) : null),
-    t.error ? el('div', { class: 'err' }, t.error) : null,
-    t.status === 'active' || running ? runLine(t) : null,
-    timeline(t),
-    t.audit?.last?.length ? el('div', { class: 'last', title: t.audit.last.join('\n') }, t.audit.last.at(-1)) : null,
-    nextStep(t, q, running),
-    t.status === 'active' ? lineBuilds(t.ticket) : null,
+    // One ticket per row: where the run is on the left, what happens next on the right.
+    (() => {
+      const next = nextStep(t, q, running);
+      return el('div', { class: 'tc-body' + (next ? '' : ' solo') },
+        el('div', { class: 'tc-main' },
+          t.error ? el('div', { class: 'err' }, t.error) : null,
+          t.status === 'active' || running ? runLine(t) : null,
+          timeline(t),
+          t.audit?.last?.length ? el('div', { class: 'last', title: t.audit.last.join('\n') }, t.audit.last.at(-1)) : null,
+          t.status === 'active' ? lineBuilds(t.ticket) : null),
+        next ? el('div', { class: 'tc-side' }, next) : null);
+    })(),
     el('div', { class: 'foot' },
       el('span', {}, [`Updated ${ago(t.lastActivity || t.audit?.updated || t.updated)}`, t.idleHours != null && `idle ${t.idleHours} h`].filter(Boolean).join(' · ')),
       el('span', { class: 'actions' }, cardActions(t, q, running))));

@@ -531,3 +531,14 @@ table.grid-table tr:hover td { background: var(--bg2); }
 .card > * { min-width: 0; }
 .run > button { flex: none; }
 .run > button { margin-left: auto; }
+
+/* tickets: one per row; run state left, next steps right (stacked on narrow screens) */
+.cards.rows { grid-template-columns: minmax(0, 1fr); }
+.ticket-row .head { flex-wrap: wrap; }
+.ticket-row .head .key { font-size: 16px; }
+.tc-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 16px; align-items: start; }
+.tc-body.solo { grid-template-columns: minmax(0, 1fr); }
+.tc-main { display: grid; gap: 8px; min-width: 0; }
+.tc-side { min-width: 0; }
+.tc-side .next { margin: 0; }
+@media (max-width: 980px) { .tc-body { grid-template-columns: minmax(0, 1fr); } }
