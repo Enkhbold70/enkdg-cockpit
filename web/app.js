@@ -171,7 +171,7 @@ function needRows(d) {
   const idle = d.needs.filter(n => n.area === 'Ticket' && /idle/.test(n.text));
   const rest = d.needs.filter(n => !idle.includes(n));
   if (idle.length > 1) {
-    rest.push({ level: 'amber', area: 'Ticket', text: `${idle.length} active tickets idle over 24 h: ${idle.map(n => n.ticket).join(', ')}`, url: '#tickets' });
+    rest.push({ level: 'amber', area: 'Ticket', count: idle.length, text: `Active tickets idle over 24 h: ${idle.map(n => n.ticket).join(', ')}`, url: '#tickets' });
   } else rest.push(...idle);
   const order = { red: 0, amber: 1 };
   return rest.sort((a, b) => order[a.level] - order[b.level]);
@@ -183,7 +183,7 @@ function renderNeeds(d) {
   if (!rows.length) return fill('needs', el('li', { class: 'ok' }, el('span', { class: 'ic' }, icon('check')), 'Nothing needs you right now.'));
   fill('needs', rows.map(n => el('li', { class: n.level },
     el('span', { class: 'ic' }, icon(AREA_ICON[n.area] || 'alert')),
-    el('div', { class: 't' }, n.ticket ? el('b', {}, n.ticket) : null, el('span', {}, n.text)),
+    el('div', { class: 't' }, n.count ? pill(String(n.count), 'amber', `${n.count} items in this row`) : null, n.ticket ? el('b', {}, n.ticket) : null, el('span', {}, n.text)),
     pill(n.area), n.session ? el('button', { type: 'button', class: 'primary sm', 'data-log': n.session, 'data-goto': 'sessions' }, 'Reply')
       : n.url ? el('a', { href: n.url }, n.url.startsWith('#') ? 'View' : 'Open') : null)));
 }
@@ -269,7 +269,7 @@ function renderDashVms(d) {
     const inv = v.inventory || {}, db = [inv.OracleDb && 'Oracle', inv.MySql && 'MySQL'].filter(Boolean).join(' + ');
     return el('a', { href: '#vms', class: `vm-tile ${cls}`, 'data-open-vm': v.name,
       title: [`${v.name}: ${word}`, inv.Prism && `Prism ${inv.Prism}`, inv.OracleDb && `Oracle ${inv.OracleDb}`, inv.MySql && `MySQL ${inv.MySql}`, inv.Probed && `probed ${fmt(inv.Probed)}`].filter(Boolean).join('\n') },
-      el('b', {}, v.name), el('span', { class: 'small' }, [db, word].filter(Boolean).join(' · ')));
+      el('b', {}, v.name), el('span', { class: 'small' }, [db || 'DB unknown', word].join(' · ')));
   }) : empty('No VMs in the inventory.'));
 }
 // Median: one ticket that sat for days would swamp an average.
@@ -290,7 +290,8 @@ function renderDashCi() {
       el('a', { href: '#ci', 'data-open-ticket': e.ticket }, e.ticket),
       el('div', { class: `cbar${e.times.totalMin > max ? ' cut' : ''}`, style: `width:${Math.max(4, Math.min(1, e.times.totalMin / max) * 100)}%` },
         parts.map(([k, , c]) => e.times[k] ? el('span', { style: `flex:${e.times[k]};background:var(--${c})` }) : null)),
-      el('span', { class: 'muted small' }, minText(e.times.totalMin)))),
+      el('span', { class: 'muted small', title: e.times.totalMin > max ? `Bar cut: ${Math.round(e.times.totalMin / Math.max(1, medianOf(done)))}x the median` : null },
+        e.times.totalMin > max ? `» ${minText(e.times.totalMin)}` : minText(e.times.totalMin)))),
     el('div', { class: 'legend' }, parts.map(([, l, c]) => el('span', {}, el('i', { style: `background:var(--${c})` }), l))));
 }
 function renderDash(d) { renderFlow(d); renderLive(d); renderDashPrs(d); renderDashVms(d); renderDashCi(); }
