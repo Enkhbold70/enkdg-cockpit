@@ -268,7 +268,15 @@ function nextStep(t, q, running) {
 const prsWaitingOnMe = key => (S.prs?.items?.mine || []).filter(p => p.Ticket === key && p.WaitingOn === 'me');
 function cardActions(t, q, running) {
   const closing = closingOf(t.ticket);
-  if (closing?.hosted) return el('button', { type: 'button', class: 'primary sm', 'data-log': closing.hosted.id, 'data-goto': 'sessions' }, 'Answer');
+  const log = (label, cls) => el('button', { type: 'button', class: `${cls} sm`, 'data-log': closing.hosted.id, 'data-goto': 'sessions' }, label);
+  // The close session waits for a reply (usually the yes to adopt): answer from the card; the dialog shows its request.
+  if (closing?.hosted?.status === 'waiting') {
+    const ask = (closing.hosted.message || '').slice(0, 400);
+    const reply = (label, cls) => el('button', { type: 'button', class: `${cls} sm`, 'data-cmd': 'session.send', 'data-id': closing.hosted.id, 'data-text': label,
+      'data-confirm': `Send "${label}" to close ${t.ticket}?\n\nIt asked:\n${ask}\n\nSee the full request under Sessions (Log).` }, label);
+    return [reply('Yes', 'primary'), reply('No', 'ghost'), log('Log', 'ghost')];
+  }
+  if (closing?.hosted) return log('Answer', 'primary');
   if (closing) return pill('closing', 'amber', 'A /tickets finish window is open for this ticket.');
   if (running) return pill('running', 'green', 'Its own session is working; Resume would start a second owner.');
   if (t.status !== 'active') return null;
