@@ -600,7 +600,8 @@ export function needsMe(s: {
   for (const x of s.sessions ?? []) {
     if (x.status === 'permission') out.push({ level: 'red', area: 'Session', text: `${x.title} needs your permission: ${x.pending?.tool ?? 'tool'}`, session: x.id });
     // A session whose turn ended asks you something in text (resumable after a restart); one-shots just exit.
-    else if (x.status === 'waiting' && !x.oneShot && Date.now() - Date.parse(x.updatedAt ?? '') < 86400_000) out.push({ level: 'red', area: 'Session', text: `${x.title} waits for your reply (Sessions)`, session: x.id });
+    // A reply that asks nothing (askKind open) does not wait for me.
+    else if (x.status === 'waiting' && !x.oneShot && x.ask !== 'open' && Date.now() - Date.parse(x.updatedAt ?? '') < 86400_000) out.push({ level: 'red', area: 'Session', text: `${x.title} waits for your reply (Sessions)`, session: x.id });
     else if (x.status === 'failed') out.push({ level: 'amber', area: 'Session', text: `${x.title} ended unexpectedly` });
   }
   for (const a of s.reviews?.items.approvals ?? []) {

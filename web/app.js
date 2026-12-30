@@ -102,7 +102,7 @@ function derive() {
     toReview: (S.requests?.items || []).filter(needsMyReview),
     liveSessions: (S.sessions || []).filter(s => s.live),
     // Asking for a permission, or a live session whose turn ended with a question for you.
-    sessionsWaiting: (S.sessions || []).filter(s => s.status === 'permission' || (s.status === 'waiting' && !s.oneShot && Date.now() - Date.parse(s.updatedAt) < 86400_000)),
+    sessionsWaiting: (S.sessions || []).filter(s => s.status === 'permission' || (s.status === 'waiting' && !s.oneShot && s.ask !== 'open' && Date.now() - Date.parse(s.updatedAt) < 86400_000)),
     schedBad: (S.schedules?.items || []).filter(t => !t.ok),
     reposDirty: (S.repos?.items || []).filter(r => r.dirty || r.error),
     failedQa: tickets.filter(t => jiraOf(t.ticket)?.status === 'Failed QA'),
@@ -765,22 +765,19 @@ const prMatch = (...fields) => {
 
 // The /pr-status fix session that still matters: running, or waiting for my reply (the same rule as "Needs me",
 // so a session whose process ended with a cockpit restart still shows; Reply resumes it).
-const prFixSession = () => (S.sessions || []).find(x => x.kind === 'pr-fix' && (x.live || x.status === 'permission'
-  || (x.status === 'waiting' && Date.now() - Date.parse(x.updatedAt) < 86400_000)));
-// It shows above the tabs, whichever tab is open.
+// The /pr-status fix session worth a line above the tabs: working, or really waiting for an answer from me.
+// One whose last reply asks nothing (askKind open) is done and shows nothing here.
+const prFixSession = () => (S.sessions || []).find(x => x.kind === 'pr-fix' && (x.live && x.status === 'working' || x.status === 'permission'
+  || (x.status === 'waiting' && x.ask !== 'open' && Date.now() - Date.parse(x.updatedAt) < 86400_000)));
 function prFixBanner(d) {
   const s = prFixSession();
   if (!s) return fill('prs-banner');
-  const ask = ['waiting', 'permission'].includes(s.status);
-  fill('prs-banner', el('div', { class: `toolbar fix-banner${ask ? ' ask' : ''}` },
-    dot(ask ? 'amber' : 'blue pulse'),
-    el('span', { class: 't' }, el('b', {}, 'pr-status fix'), ` · ${s.status === 'permission' ? 'asks your permission' : ask ? 'waiting for your reply' : 'working'} · last activity ${ago(s.updatedAt)}`,
-      !s.live && ask ? el('span', { class: 'muted' }, ' · paused by a cockpit restart; Reply resumes it') : null,
-      // Say what the last reply wants, from its ending (askKind), instead of a fixed guess.
-      s.status === 'permission' ? el('span', { class: 'muted' }, ' · open it to allow or deny')
-        : ask ? el('span', { class: 'muted' }, { open: ' · its last reply asks nothing; Stop it if you are done', choice: ' · its last reply offers a choice; open it and write which one',
-          yesno: ' · its last reply asks for your OK; open it to read what', yesall: ' · its last reply asks for your OK; open it to read what' }[s.ask] || ' · open it to read its last reply') : null),
-    el('button', { type: 'button', class: `${ask && s.ask !== 'open' ? 'primary' : 'ghost'} sm`, 'data-log': s.id, 'data-goto': 'sessions' }, ask && s.ask !== 'open' ? 'Reply' : 'Open'),
+  const working = s.status === 'working';
+  const what = s.status === 'permission' ? 'asks to run a tool' : { choice: 'asks you to choose', yesall: 'asks for your OK', yesno: 'asks for your OK' }[s.ask] || 'asks you something';
+  fill('prs-banner', el('div', { class: `toolbar fix-banner${working ? '' : ' ask'}` },
+    dot(working ? 'blue pulse' : 'amber'),
+    el('span', { class: 't' }, el('b', {}, '/pr-status fix'), working ? ` is working · last activity ${ago(s.updatedAt)}` : ` ${what}`),
+    el('button', { type: 'button', class: `${working ? 'ghost' : 'primary'} sm`, 'data-log': s.id, 'data-goto': 'sessions' }, working ? 'Watch' : 'Answer'),
     el('button', { type: 'button', class: 'ghost sm danger', 'data-cmd': 'session.stop', 'data-id': s.id, 'data-confirm': 'Stop the pr-status fix session?' }, 'Stop')));
 }
 function renderPrs(d) {

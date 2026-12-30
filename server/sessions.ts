@@ -53,6 +53,11 @@ export class SessionHost extends EventEmitter {
       if (s.status === 'working' || s.status === 'permission') {
         s.status = 'stopped'; s.pending = null; s.message = 'Stopped when the cockpit restarted. Send a message to resume.';
       }
+      // A session that waited before ask was recorded: read it from its last finished turn.
+      if (s.status === 'waiting' && !s.ask) {
+        const last = this.readLog(s.id, 200).filter(l => l.kind === 'result').pop();
+        if (last) s.ask = askKind(last.text.replace(/^Turn finished: /, ''));
+      }
     }
     this.save();
   }
