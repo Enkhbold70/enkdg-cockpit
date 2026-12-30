@@ -169,3 +169,15 @@ test('a session that ended its turn with a question is something that needs me; 
     { title: 'old', status: 'waiting', updatedAt: '2020-01-01T00:00:00Z' }] });
   assert.deepEqual(out.filter(n => n.area === 'Session').map(n => [n.text, n.session]), [['pr-status fix waits for your reply (Sessions)', 'S9']]);
 });
+
+test('sessionIdle: idle at the prompt for 5 min counts, busy or fresh does not', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enkdg-sess-'));
+  const put = (pid: number, status: string, minsAgo: number) =>
+    fs.writeFileSync(path.join(dir, `${pid}.json`), JSON.stringify({ pid, status, statusUpdatedAt: Date.now() - minsAgo * 60_000 }));
+  put(1, 'idle', 30); put(2, 'busy', 30); put(3, 'idle', 1);
+  assert.equal(R.sessionIdle(dir, 1).idle, true);
+  assert.equal(R.sessionIdle(dir, 2).idle, false);
+  assert.equal(R.sessionIdle(dir, 3).idle, false);
+  assert.equal(R.sessionIdle(dir, 4).idle, false);
+  assert.equal(R.sessionIdle(undefined, 1).idle, false);
+});

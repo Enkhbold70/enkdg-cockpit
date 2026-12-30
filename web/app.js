@@ -203,6 +203,8 @@ function runLine(t) {
   }
   if (closing) return el('div', { class: 'run on' }, el('span', { class: 'dot amber pulse' }),
     el('span', {}, el('b', {}, 'Closing'), ` · /tickets finish in its own window · PID ${closing.pid} · opened ${ago(closing.started)}`));
+  if (a?.idle) return el('div', { class: 'run' }, el('span', { class: 'dot' }),
+    el('span', {}, el('b', {}, 'Window open · idle'), ` · nothing running since ${ago(a.idleSince)} · PID ${a.pid}. You may close that terminal tab.`));
   if (a) return el('div', { class: 'run on' }, el('span', { class: 'dot green pulse' }),
     el('span', {}, el('b', {}, 'Running'), ` · ${stage || 'starting'} · PID ${a.pid} · started ${ago(a.started)}`));
   if (S.agents && !S.agents.error) return el('div', { class: 'run' }, el('span', { class: 'dot' }),
@@ -210,7 +212,7 @@ function runLine(t) {
   return null;
 }
 function ticketCard(t, queue) {
-  const q = queue.get(t.ticket), running = !!agentOf(t.ticket) || !!closingOf(t.ticket);
+  const q = queue.get(t.ticket), running = (!!agentOf(t.ticket) && !agentOf(t.ticket).idle) || !!closingOf(t.ticket);
   const idle = t.status === 'active' && (t.idleHours ?? 0) >= 24;
   const accent = t.status !== 'active' ? 'brand2' : idle ? 'amber' : 'brand';
   const qcls = q ? (['FAILED', 'RELEASED'].includes(q.status) ? 'red' : q.actionable ? 'amber' : ['READY', 'DONE'].includes(q.status) ? 'green' : 'blue') : '';

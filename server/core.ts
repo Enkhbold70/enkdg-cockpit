@@ -29,7 +29,11 @@ export interface Config {
   devTeam?: string;
   /** Hyper-V host of the lab VMs, for the read-only checkpoint list; set in config.local.json. */
   hyperVHost?: string;
+  /** Claude Code's per-PID session status files; defaults to ~/.claude/sessions. */
+  claudeSessionsDir?: string;
 }
+
+export const claudeSessionsDir = (cfg: Config) => cfg.claudeSessionsDir ?? path.join(process.env.USERPROFILE ?? process.env.HOME ?? '', '.claude', 'sessions');
 
 /** config.json, then config.local.json (not committed) on top of it for machine-specific values. */
 export function loadConfig(file = process.env.ENKDG_CONFIG ?? path.join(ROOT, 'config.json')): Config {

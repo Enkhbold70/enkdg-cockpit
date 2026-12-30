@@ -1,7 +1,7 @@
 // Read-only views of the existing tooling state. Nothing here writes outside EnkDG.
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseCsv, readJson, run, tailLines, type Config } from './core.ts';
+import { claudeSessionsDir, parseCsv, readJson, run, tailLines, type Config } from './core.ts';
 
 export interface Section<T> { at: string; items: T; error?: string }
 const now = () => new Date().toISOString();
@@ -104,7 +104,22 @@ export async function readTicketAgents(cfg: Config): Promise<Section<Record<stri
   const r = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeoutMs: 30_000 });
   if (r.code) return { at: now(), items: {}, error: `process list: ${(r.err || r.out).trim().slice(0, 200)}` };
   const list = r.out.trim() ? [JSON.parse(r.out)].flat() : [];
-  return { at: now(), items: ticketAgents(list), relay: relayProcess(list) } as any;
+  const items = ticketAgents(list);
+  for (const a of Object.values(items)) Object.assign(a, sessionIdle(claudeSessionsDir(cfg), a.pid));
+  return { at: now(), items, relay: relayProcess(list) } as any;
+}
+
+/**
+ * Claude Code keeps ~/.claude/sessions/<pid>.json with the prompt status. A window idle at its prompt for
+ * at least `minMinutes` is open but not working, so it must not block Close or hide the next step.
+ */
+export function sessionIdle(dir: string | undefined, pid: number, minMinutes = 5) {
+  if (!dir) return { idle: false };
+  const r = readJson<any>(path.join(dir, `${pid}.json`));
+  const s = r.value;
+  if (!s || s.pid !== pid || s.status !== 'idle' || typeof s.statusUpdatedAt !== 'number') return { idle: false };
+  const since = new Date(s.statusUpdatedAt).toISOString();
+  return { idle: minutesSince(since) >= minMinutes, idleSince: since };
 }
 
 /**
@@ -112,7 +127,7 @@ export async function readTicketAgents(cfg: Config): Promise<Section<Record<stri
  * /tickets finish window the cockpit opened. A working session wins over a closing one.
  */
 export function ticketAgents(list: { pid: number; started: string; cmd: string }[]) {
-  const items: Record<string, { pid: number; started: string; kind: 'work' | 'close' }> = {};
+  const items: Record<string, { pid: number; started: string; kind: 'work' | 'close'; idle?: boolean; idleSince?: string }> = {};
   for (const p of list) {
     const m = /\s-n\s+'?"?(close-)?([A-Z]+-\d+)\b/i.exec(p.cmd ?? '');
     if (!m) continue;

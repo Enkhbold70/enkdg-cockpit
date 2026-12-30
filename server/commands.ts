@@ -10,7 +10,7 @@ export interface Ctx {
   /** Runs a PowerShell script with the clean base environment; replaced in tests. */
   script?: (file: string, args: string[]) => Promise<{ code: number; out: string; err: string }>;
   /** Ticket keys whose own Claude process is running (claude -n KEY). */
-  agents?: () => Record<string, { pid: number; kind?: string }>;
+  agents?: () => Record<string, { pid: number; kind?: string; idle?: boolean }>;
   /** The /ci-relay window's process, if one runs. */
   relay?: () => { pid: number } | undefined;
 }
@@ -98,7 +98,8 @@ export const COMMANDS: Record<string, Command> = {
       const ticket = ticketKey(p);
       const running = ctx.agents?.()[ticket];
       if (running?.kind === 'close') throw new Error(`${ticket} is already closing in its own window (PID ${running.pid}).`);
-      if (running) throw new Error(`${ticket} is still running (PID ${running.pid}); close it only after its session ends.`);
+      // A window idle at its prompt is not working; /tickets finish asks before taking its session over.
+      if (running && !running.idle) throw new Error(`${ticket} is still running (PID ${running.pid}); close it only after its session ends.`);
       const here = ctx.host.sessions.find(s => s.kind === 'ticket-close' && s.ticket === ticket && ctx.host.isLive(s));
       if (here) throw new Error(`${ticket} is already closing here; answer it under Sessions.`);
       const q = readJsonFile(path.join(ctx.cfg.stateDir, 'ci-queue.json'));
