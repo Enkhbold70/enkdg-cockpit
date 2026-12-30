@@ -1174,7 +1174,7 @@ document.addEventListener('click', async e => {
   if (!b) return;
   const ds = b.dataset;
   if (ds.confirm && !window.confirm(ds.confirm)) return;
-  const params = ['review.run', 'review.unqueue', 'review.approve'].includes(ds.cmd) ? { pr: ds.pr }
+  const params = ['review.run', 'review.followup', 'review.unqueue', 'review.approve'].includes(ds.cmd) ? { pr: ds.pr }
     : ds.cmd === 'session.permission' ? { id: ds.id, requestId: ds.req, allow: ds.allow === '1', answers: ds.answer ? choices.get(ds.req) : undefined }
     : ds.cmd === 'pr.fix' ? {}
     : ds.cmd === 'ticket.launch' ? { ticket: ds.ticket, resume: ds.resume === '1' }
@@ -1193,6 +1193,7 @@ document.addEventListener('click', async e => {
     const r = await busy(b, () => command(ds.cmd, params, !!ds.confirm));
     toast(ds.cmd === 'review.run' ? (r.queued ? `Another review is running: ${ds.pr} is queued (#${r.position}).` : `Review of ${ds.pr} started.`)
       : ds.cmd === 'review.approve' ? `Approving ${ds.pr}: follow it under Sessions.`
+      : ds.cmd === 'review.followup' ? `Follow-up on ${ds.pr} started.`
       : ds.cmd === 'pr.fix' ? '/pr-status fix started under Sessions; it asks you before anything goes out.'
       : ds.cmd === 'session.permission' && ds.answer ? 'Answer sent.'
       : ds.cmd === 'review.unqueue' ? `${ds.pr} removed from the queue.`
