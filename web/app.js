@@ -150,18 +150,56 @@ function renderHeader() {
   $('refresh').dataset.tip = S.refreshing?.length ? `Refreshing ${S.refreshing.join(', ')}…` : 'Refresh all';
 }
 
-function stat(ic, label, value, sub, accent, target) {
-  return el('a', { class: 'stat', href: `#${target}`, style: `--accent: var(--${accent})` },
-    el('div', { class: 'k' }, icon(ic), label), el('div', { class: 'v' }, String(value)), el('div', { class: 's' }, sub));
+// ---------------------------------------------------------------- overview metrics (what no other tab shows)
+const DAY = 86_400_000;
+const minText = m => (m == null || !isFinite(m) ? '–' : m < 60 ? `${Math.round(m)} min` : m < 2880 ? `${Math.floor(m / 60)} h ${Math.round(m % 60)} min` : `${Math.round(m / 1440)} d`);
+const median = xs => { const s = xs.filter(x => isFinite(x)).sort((a, b) => a - b), k = s.length >> 1; return !s.length ? NaN : s.length % 2 ? s[k] : (s[k - 1] + s[k]) / 2; };
+const within = (iso, days) => iso && Date.now() - Date.parse(iso) < days * DAY;
+// A CI entry went red at least once: its status or any relay log line says FAILED or RELEASED.
+const wentRed = e => ['FAILED', 'RELEASED'].includes(e.status) || (e.log || []).some(l => /\b(FAILED|RELEASED)\b/.test(l));
+function metricCard(label, value, sub, accent, tip) {
+  return el('div', { class: 'stat', style: `--accent: var(--${accent})`, title: tip }, el('div', { class: 'k' }, label), el('div', { class: 'v' }, value), el('div', { class: 's' }, sub));
 }
 function renderStats(d) {
-  const red = d.needs.some(n => n.level === 'red');
+  const M = S.metrics?.items || { runs: [], stages: [], waits: [] }, runs = M.runs;
+  const queue = S.queue?.items || [], q7 = queue.filter(e => within(e.enqueuedAt || e.pushedAt, 7));
+  const done14 = queue.filter(e => e.times?.done && within(e.times.done, 14));
+  const settled14 = queue.filter(e => within(e.enqueuedAt || e.pushedAt, 14) && (e.status === 'DONE' || wentRed(e)));
+  const firstPass = settled14.filter(e => !wentRed(e)).length;
+  const runMin = runs.map(r => r.execMin + r.waitMin), exec = runs.reduce((s, r) => s + r.execMin, 0), wait = runs.reduce((s, r) => s + r.waitMin, 0);
+  const onMe = M.waits.filter(w => /user|me\b|you/i.test(w.reason)).reduce((s, w) => s + w.min, 0);
+  const topWait = M.waits[0];
+  const reqAge = Math.max(0, ...d.toReview.map(r => (Date.now() - Date.parse(r.createdAt)) / DAY));
+  const myIdle = Math.max(0, ...d.prsMine.map(p => p.IdleDays ?? 0));
   fill('stats',
-    stat('ticket', 'Active tickets', d.active.length, `worked in the last 24 h · ${d.idle.filter(t => t.status === 'active').length} idle, ${d.idle.filter(t => t.status !== 'active').length} closed`, 'brand', 'tickets'),
-    stat('ci', 'CI open', d.queueOpen.length, d.queueWaiting.length ? `${d.queueWaiting.length} waiting for relay` : 'nothing waiting', d.queueWaiting.length ? 'amber' : 'blue', 'ci'),
-    stat('pr', 'My PRs on me', S.prs ? d.prsMe.length : '…', S.prs ? `of ${plural(d.prsMine.length, 'open PR')} · ${d.toReview.length} to review` : 'loading', d.prsMe.length || d.toReview.length ? 'amber' : 'green', 'prs'),
-    stat('server', 'VMs free', `${d.vmsFree.length}/${d.vms.length}`, 'not leased or busy', 'brand2', 'vms'),
-    stat('folder', 'Repos changed', S.repos ? d.reposDirty.length : '…', S.repos ? `of ${(S.repos.items || []).length} repositories` : 'loading', d.reposDirty.length ? 'amber' : 'green', 'repos'));
+    metricCard('Published, 7 days', String(q7.length), `${plural(runs.length, 'ticket run')} · ${done14.filter(e => within(e.times.done, 7)).length} handed to QA`, 'brand',
+      'Tickets handed to the CI queue (PR opened) in the last 7 days; runs counted from TicketLogs\\timing.'),
+    metricCard('Run time, median', minText(median(runMin)), runs.length ? `${Math.round((wait / Math.max(1, exec + wait)) * 100)}% of it waiting` : 'no runs in 7 days', 'blue',
+      'Work plus waiting per /ticket-work run started in the last 7 days.'),
+    metricCard('Waiting on me, 7 days', minText(onMe), topWait ? `top wait: ${topWait.reason} (${minText(topWait.min)})` : 'no waits recorded', onMe ? 'amber' : 'green',
+      'Run time spent on a decision or answer from you, from the stage wait reasons.'),
+    metricCard('CI to QA, median', minText(median(done14.map(e => e.times.totalMin))), `build ${minText(median(done14.map(e => e.times.buildMin)))} · ${plural(done14.length, 'handoff')} in 14 d`, 'brand2',
+      'From CI queue entry to Pending QA, finished handoffs only.'),
+    metricCard('CI first pass', settled14.length ? `${firstPass}/${settled14.length}` : '–', settled14.length - firstPass ? `${settled14.length - firstPass} went red or were released` : 'no red builds in 14 d',
+      settled14.length - firstPass ? 'red' : 'green', 'Settled CI entries in 14 days that reached QA without a red build or a release back to the owner.'),
+    metricCard('Review backlog', S.requests ? String(d.toReview.length) : '…', S.requests ? `oldest ${Math.round(reqAge)} d · my oldest PR idle ${myIdle} d` : 'loading', d.toReview.length ? 'amber' : 'green',
+      'PRs that request my review and still need it; age from when the PR was opened.'));
+}
+// Where run time went in the last 7 days, and the runs themselves.
+function renderRunTime() {
+  const M = S.metrics?.items || { runs: [], stages: [], waits: [] };
+  const total = M.stages.reduce((s, x) => s + x.min, 0) || 1;
+  fill('run-stages', errLine(S.metrics), M.stages.length ? [
+    ...M.stages.slice(0, 6).map(s => el('div', { class: 'bar-row' }, el('span', { class: 'ellipsis', title: s.name }, s.name),
+      el('div', { class: 'cbar' }, el('span', { style: `width:${Math.max(2, (s.min / M.stages[0].min) * 100)}%;background:var(--blue)` })),
+      el('span', { class: 'muted small' }, `${minText(s.min)} · ${Math.round((s.min / total) * 100)}%`))),
+    M.waits.length ? el('div', { class: 'sub-head' }, 'Waiting, by reason') : null,
+    ...M.waits.slice(0, 4).map(w => el('div', { class: 'dkv' }, el('span', {}, w.reason), el('span', { class: 'muted small' }, minText(w.min)))),
+  ] : empty('No ticket runs in the last 7 days.'));
+  fill('run-list', M.runs.length ? M.runs.slice(0, 8).map(r => el('a', { href: '#tickets', class: 'live-row', 'data-open-ticket': r.ticket, title: `Started ${fmt(r.started)}${r.ended ? ` · last stage ended ${fmt(r.ended)}` : ''}` },
+    dot(r.lastStatus === 'PASS' ? 'green' : r.lastStatus === 'BLOCKED' || r.lastStatus === 'FAIL' ? 'red' : r.lastStatus === 'OPEN' ? 'blue pulse' : ''),
+    el('span', { class: 't' }, el('b', {}, r.ticket), `${r.mode && r.mode !== 'auto' ? ` (${r.mode})` : ''} · ${r.last}${r.lastStatus && r.lastStatus !== 'PASS' ? ` · ${r.lastStatus}` : ''}`),
+    el('span', { class: 'muted small' }, `${minText(r.execMin)} work · ${minText(r.waitMin)} wait`))) : empty('No ticket runs in the last 7 days.'));
 }
 
 const AREA_ICON = { STOP: 'stop', CI: 'ci', Ticket: 'ticket', PR: 'pr', Schedule: 'clock', Reader: 'alert' };
@@ -188,40 +226,8 @@ function renderNeeds(d) {
       : n.url ? el('a', { href: n.url }, n.url.startsWith('#') ? 'View' : 'Open') : null)));
 }
 
-// ---------------------------------------------------------------- overview dashboard
-const minText = m => (m == null ? '?' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`);
-/** Where each active ticket stands: one column per phase, a ticket in exactly one. */
-function flowOf(t, q) {
-  const a = agentOf(t.ticket);
-  // Anything waiting on me wins over the CI phase, so it is never hidden in "In CI".
-  if (t.paused || prsWaitingOnMe(t.ticket).length || (q && ['FAILED', 'RELEASED'].includes(q.status))
-    || (S.sessions || []).some(s => s.ticket === t.ticket && s.live && ['waiting', 'permission'].includes(s.status))) return 'me';
-  if (q && q.status === 'DONE') return 'qa';
-  if (q) return 'ci';
-  if (t.stage?.status === 'BLOCKED') return 'me';
-  if ((a && !a.idle) || closingOf(t.ticket)) return 'work';
-  return 'stopped';
-}
-const FLOW = [['work', 'Working', 'brand'], ['me', 'Needs me', 'amber'], ['ci', 'In CI', 'blue'], ['qa', 'Handed to QA', 'green'], ['stopped', 'Stopped', '']];
-function renderFlow(d) {
-  const queue = new Map((S.queue?.items || []).map(e => [e.ticket, e]));
-  const cols = Object.fromEntries(FLOW.map(([k]) => [k, []]));
-  // Idle active tickets count too: they land in Stopped unless something else holds them.
-  for (const t of (S.tickets?.items || []).filter(x => x.status === 'active')) cols[flowOf(t, queue.get(t.ticket))].push(t);
-  const idleText = h => (h == null ? '' : h >= 48 ? `idle ${Math.round(h / 24)} d` : `idle ${h} h`);
-  const why = (t, q) => [q ? `CI ${q.status}${q.package?.number ? ` · #${q.package.number}` : ''}` : t.paused ? 'paused'
-    : t.stage ? `${t.stage.name}${t.stage.status === 'OPEN' ? '' : ` · ${t.stage.status}`}` : '', !q && (t.idleHours ?? 0) >= 24 ? idleText(t.idleHours) : '']
-    .filter(Boolean).join(' · ');
-  // Empty phases get a narrow column so the busy ones have room.
-  $('dash-flow').style.gridTemplateColumns = FLOW.map(([k]) => (cols[k].length ? 'minmax(0, 1.4fr)' : 'minmax(0, .7fr)')).join(' ');
-  const EMPTY = { work: 'No run in progress', me: 'Nothing waits on you', ci: 'Nothing building', qa: 'None handed off', stopped: 'None' };
-  fill('dash-flow', errLine(S.tickets), FLOW.map(([k, label, cls]) => el('div', { class: `flow-col ${cls}${cols[k].length ? '' : ' none'}` },
-    el('div', { class: 'flow-head' }, el('span', {}, label), pill(String(cols[k].length), cls)),
-    cols[k].length ? null : el('div', { class: 'flow-empty' }, EMPTY[k]),
-    cols[k].length ? cols[k].slice(0, 5).map(t => el('a', { href: '#tickets', class: 'flow-item', 'data-open-ticket': t.ticket, title: 'Open progress and activity' },
-      el('b', {}, t.ticket), el('span', { class: 'muted small' }, why(t, queue.get(t.ticket))))) : null,
-    cols[k].length > 5 ? el('a', { href: '#tickets', class: 'small' }, `+${cols[k].length - 5} more`) : null)));
-}
+// ---------------------------------------------------------------- overview: what is running now
+// Only work in progress: anything waiting for me is already a row under "Needs me".
 function renderLive(d) {
   const rows = [];
   for (const [key, a] of Object.entries(S.agents?.items || {})) {
@@ -231,70 +237,25 @@ function renderLive(d) {
       el('span', { class: 't' }, el('b', {}, key), ` · ${a.kind === 'close' ? 'closing' : a.dry ? 'dry run' : 'ticket run'}${t?.stage ? ` · ${t.stage.name}` : ''}`),
       el('span', { class: 'muted small' }, ago(a.started).replace(' ago', ''))));
   }
-  for (const s of d.liveSessions) {
-    const ask = ['waiting', 'permission'].includes(s.status);
-    rows.push(el('a', { href: '#sessions', class: 'live-row', 'data-log': s.id, 'data-goto': 'sessions' }, dot(ask ? 'amber' : s.status === 'working' ? 'green pulse' : ''),
-      el('span', { class: 't' }, el('b', {}, s.title || s.kind), ` · ${s.status === 'permission' ? 'asks permission' : ask ? 'waiting for you' : s.status}`),
-      el('span', { class: 'muted small' }, ago(s.updatedAt))));
+  for (const s of d.liveSessions.filter(s => s.status === 'working')) {
+    rows.push(el('a', { href: '#sessions', class: 'live-row', 'data-log': s.id, 'data-goto': 'sessions' }, dot('green pulse'),
+      el('span', { class: 't' }, el('b', {}, s.title || s.kind), ' · working'), el('span', { class: 'muted small' }, ago(s.updatedAt))));
+  }
+  for (const e of (S.queue?.items || []).filter(e => e.package?.building || e.check?.building)) {
+    const b = e.package?.building ? e.package : e.check;
+    rows.push(el('a', { href: '#ci', class: 'live-row' }, dot('blue pulse'),
+      el('span', { class: 't' }, el('b', {}, e.ticket), ` · Jenkins ${e.package?.building ? 'package' : 'check'} #${b.number ?? '?'} building`),
+      el('span', { class: 'muted small' }, b.started ? ago(b.started).replace(' ago', '') : '')));
   }
   for (const r of (S.labRuns || []).filter(r => r.status === 'running')) {
     rows.push(el('a', { href: '#vms', class: 'live-row', 'data-open-vm': r.vm }, dot('blue pulse'),
       el('span', { class: 't' }, el('b', {}, r.vm), ` · ${r.action} for ${r.ticket}`), el('span', { class: 'muted small' }, ago(r.startedAt).replace(' ago', ''))));
   }
-  if (S.relayHost?.session?.live) rows.push(el('div', { class: 'live-row' }, dot('green'), el('span', { class: 't' }, el('b', {}, 'CI relay'), ' · hosted here')));
+  if (S.relayHost?.session?.live) rows.push(el('div', { class: 'live-row' }, dot('green pulse'), el('span', { class: 't' }, el('b', {}, 'CI relay'), ' · tick running')));
   $('live-count').textContent = String(rows.length);
   $('live-count').className = `pill ${rows.length ? 'green' : ''}`;
   fill('dash-live', rows.length ? rows : empty('Nothing is running.'));
 }
-const PR_GROUPS = [['YOU', 'On me', 'amber'], ['WAITING', 'On others', 'blue'], ['BLOCKED', 'Blocked', 'red'], ['READY', 'Ready', 'green']];
-function renderDashPrs(d) {
-  if (!S.prs) return fill('dash-prs', skeleton(2));
-  const groupOf = p => p.Group || (p.WaitingOn === 'me' ? 'YOU' : 'WAITING');
-  const n = Object.fromEntries(PR_GROUPS.map(([g]) => [g, d.prsMine.filter(p => groupOf(p) === g).length]));
-  const total = d.prsMine.length, red = d.prsMine.filter(p => p.CI === 'red').length;
-  fill('dash-prs', errLine(S.prs),
-    el('div', { class: 'big' }, el('b', {}, String(total)), el('span', { class: 'muted' }, ' open')),
-    total ? el('div', { class: 'seg', role: 'img', 'aria-label': PR_GROUPS.map(([g, l]) => `${l} ${n[g]}`).join(', ') },
-      PR_GROUPS.filter(([g]) => n[g]).map(([g, l, c]) => el('span', { style: `flex:${n[g]};background:var(--${c})`, title: `${l}: ${n[g]}` }))) : null,
-    el('div', { class: 'legend' }, PR_GROUPS.map(([g, l, c]) => el('span', {}, el('i', { style: `background:var(--${c})` }), `${l} ${n[g]}`))),
-    el('a', { class: 'dkv', href: '#prs', 'data-tab': 'mine' }, el('span', {}, 'Red CI on my PRs'), pill(String(red), red ? 'red' : 'green')),
-    el('a', { class: 'dkv', href: '#prs', 'data-tab': 'review' }, el('span', {}, 'Review requests for me'), pill(String(d.toReview.length), d.toReview.length ? 'amber' : 'green')),
-    el('a', { class: 'dkv', href: '#prs', 'data-tab': 'review' }, el('span', {}, 'Approvals queued'), pill(String(d.reviewWait), d.reviewWait ? 'amber' : '')));
-}
-function renderDashVms(d) {
-  fill('dash-vms', errLine(S.vms), d.vms.length ? d.vms.map(v => {
-    const run = labRunsOf(v.name).find(r => r.status === 'running');
-    const [cls, word] = v.busy || run ? ['red', run ? run.action : 'busy'] : v.lease ? ['amber', v.lease.ticket || 'leased']
-      : (v.assigned || []).length ? ['blue', `planned ${v.assigned.join(', ')}`] : ['green', 'free'];
-    const inv = v.inventory || {}, db = [inv.OracleDb && 'Oracle', inv.MySql && 'MySQL'].filter(Boolean).join(' + ');
-    return el('a', { href: '#vms', class: `vm-tile ${cls}`, 'data-open-vm': v.name,
-      title: [`${v.name}: ${word}`, inv.Prism && `Prism ${inv.Prism}`, inv.OracleDb && `Oracle ${inv.OracleDb}`, inv.MySql && `MySQL ${inv.MySql}`, inv.Probed && `probed ${fmt(inv.Probed)}`].filter(Boolean).join('\n') },
-      el('b', {}, v.name), el('span', { class: 'small' }, [db || 'DB unknown', word].join(' · ')));
-  }) : empty('No VMs in the inventory.'));
-}
-// Median: one ticket that sat for days would swamp an average.
-function medianOf(entries) {
-  const s = entries.map(e => e.times.totalMin).sort((a, b) => a - b), mid = s.length >> 1;
-  return s.length % 2 ? s[mid] : Math.round((s[mid - 1] + s[mid]) / 2);
-}
-function renderDashCi() {
-  const done = (S.queue?.items || []).filter(e => e.times?.totalMin != null).sort((a, b) => Date.parse(b.times.done || b.times.queued) - Date.parse(a.times.done || a.times.queued)).slice(0, 6);
-  if (!done.length) return fill('dash-ci', errLine(S.queue), empty('No finished handoffs yet.'));
-  // Scale to the longest ordinary handoff; a bar past 3x the median is cut and marked, its real time stays in the label.
-  const max = Math.max(1, ...done.map(e => e.times.totalMin).filter(m => m <= 3 * medianOf(done)));
-  const median = medianOf(done);
-  const parts = [['waitMin', 'Wait', 'muted'], ['buildMin', 'Build', 'blue'], ['handoffMin', 'Handoff', 'brand2']];
-  fill('dash-ci', errLine(S.queue),
-    el('div', { class: 'big' }, el('b', {}, minText(median)), el('span', { class: 'muted' }, ` median of last ${done.length}`)),
-    done.map(e => el('div', { class: 'bar-row', title: parts.map(([k, l]) => `${l}: ${minText(e.times[k])}`).join('\n') },
-      el('a', { href: '#ci', 'data-open-ticket': e.ticket }, e.ticket),
-      el('div', { class: `cbar${e.times.totalMin > max ? ' cut' : ''}`, style: `width:${Math.max(4, Math.min(1, e.times.totalMin / max) * 100)}%` },
-        parts.map(([k, , c]) => e.times[k] ? el('span', { style: `flex:${e.times[k]};background:var(--${c})` }) : null)),
-      el('span', { class: 'muted small', title: e.times.totalMin > max ? `Bar cut: ${Math.round(e.times.totalMin / Math.max(1, medianOf(done)))}x the median` : null },
-        e.times.totalMin > max ? `» ${minText(e.times.totalMin)}` : minText(e.times.totalMin)))),
-    el('div', { class: 'legend' }, parts.map(([, l, c]) => el('span', {}, el('i', { style: `background:var(--${c})` }), l))));
-}
-function renderDash(d) { renderFlow(d); renderLive(d); renderDashPrs(d); renderDashVms(d); renderDashCi(); }
 
 // The ticket's own Claude process (claude -n KEY or close-KEY), if one is running on this machine.
 const agentOf = key => S.agents?.items?.[key];
@@ -1680,7 +1641,7 @@ document.addEventListener('click', e => { const b = e.target.closest?.('[data-se
 function render() {
   if (!S) return;
   const d = derive();
-  for (const f of [renderNav, renderStatus, renderHeader, renderStats, renderNeeds, renderDash, renderTickets, renderCi, renderPrs, renderSessions, renderSchedules, renderVms, renderRepos, renderSettings, renderForms, renderDrawerHead]) {
+  for (const f of [renderNav, renderStatus, renderHeader, renderStats, renderNeeds, renderLive, renderRunTime, renderTickets, renderCi, renderPrs, renderSessions, renderSchedules, renderVms, renderRepos, renderSettings, renderForms, renderDrawerHead]) {
     try { f(d); } catch (e) { console.error(f.name, e); }
   }
   const needN = needRows(d).length;

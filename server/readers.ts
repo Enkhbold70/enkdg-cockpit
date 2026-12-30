@@ -99,6 +99,51 @@ export function readStage(cfg: Config, ticket: string): TicketView['stage'] | un
     done: rows.filter(x => x.status && x.status !== 'OPEN').length, total: rows.length };
 }
 
+// ---------------------------------------------------------------- run metrics (TicketLogs\timing)
+export interface RunMetric { ticket: string; mode?: string; started: string; ended?: string; execMin: number; waitMin: number; last: string; lastStatus: string }
+export interface RunMetrics { runs: RunMetric[]; stages: { name: string; min: number; runs: number }[]; waits: { reason: string; min: number }[] }
+
+/** Ticket runs started in the last `days`, with where their time went (work vs waiting, by stage and wait reason). */
+export function readRunMetrics(cfg: Config, days = 7, at = Date.now()): Section<RunMetrics> {
+  const dir = path.join(cfg.ticketLogs, 'timing'), since = at - days * 86_400_000;
+  const out: RunMetrics = { runs: [], stages: [], waits: [] };
+  if (!fs.existsSync(dir)) return { at: now(), items: out };
+  const stages = new Map<string, { name: string; min: number; runs: Set<string> }>(), waits = new Map<string, number>();
+  for (const f of fs.readdirSync(dir).filter(f => /^RPI-\d+\.json$/i.test(f))) {
+    const r = readJson<any>(path.join(dir, f));
+    if (r.error) return { at: now(), items: out, error: `${f}: ${r.error}` };
+    for (const run of r.value?.runs ?? []) {
+      if (!run.started || Date.parse(run.started) < since) continue;
+      const rows: any[] = run.rows ?? [], key = `${r.value.ticket}/${run.id ?? run.started}`;
+      const m: RunMetric = { ticket: r.value.ticket, mode: run.mode, started: run.started, execMin: 0, waitMin: 0, last: '', lastStatus: '' };
+      let prev: any = null;
+      for (const row of rows) {
+        const name = String(row.stage ?? '').replace(/Â§/g, '§'), ex = Number(row.execMin) || 0, wt = Number(row.waitMin) || 0;
+        m.execMin += ex; m.waitMin += wt;
+        if (row.end && (!m.ended || row.end > m.ended)) m.ended = row.end;
+        // Stage names drift in case between runs ("§7 Deploy" / "§7 deploy"); merge them.
+        const sk = name.toLowerCase(), s = stages.get(sk) ?? { name, min: 0, runs: new Set<string>() };
+        s.min += ex + wt; s.runs.add(key); stages.set(sk, s);
+        if (wt > 0) { const why = String(row.waitReason ?? '').trim() || 'unknown'; waits.set(why, (waits.get(why) ?? 0) + wt); }
+        // A stop between stages (BLOCKED, then a resume later) is logged as 0 min; count the gap as waiting.
+        const gap = prev?.end && row.start ? (Date.parse(row.start) - Date.parse(prev.end)) / 60_000 : 0;
+        if (gap >= 5) {
+          const why = prev.status === 'BLOCKED' ? `stopped: ${String(prev.waitReason ?? '').trim() || 'blocked'}` : 'idle between stages';
+          m.waitMin += Math.round(gap); waits.set(why, (waits.get(why) ?? 0) + Math.round(gap));
+        }
+        prev = row;
+      }
+      const lastRow = rows.at(-1);
+      m.last = String(lastRow?.stage ?? '').replace(/Â§/g, '§'); m.lastStatus = lastRow?.status ?? '';
+      out.runs.push(m);
+    }
+  }
+  out.runs.sort((a, b) => b.started.localeCompare(a.started));
+  out.stages = [...stages.values()].map(s => ({ name: s.name, min: s.min, runs: s.runs.size })).sort((a, b) => b.min - a.min);
+  out.waits = [...waits].map(([reason, min]) => ({ reason, min })).sort((a, b) => b.min - a.min);
+  return { at: now(), items: out };
+}
+
 /** Claude processes that work a ticket: started as `claude -n RPI-n ...` by Start-Ticket's launcher. */
 export async function readTicketAgents(cfg: Config): Promise<Section<Record<string, { pid: number; started: string }>>> {
   const ps = "Get-CimInstance Win32_Process -Filter \"Name='claude.exe'\" | ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; started = $_.CreationDate.ToUniversalTime().ToString('o'); cmd = $_.CommandLine } } | ConvertTo-Json -Compress";

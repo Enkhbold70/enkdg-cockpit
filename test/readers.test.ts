@@ -190,3 +190,22 @@ test('a failing scheduled task reads in words', () => {
   assert.equal(R.scheduleProblem({ ...t, status: 'not found', lastResult: '' }), 'Nightly: task not found');
   assert.equal(R.scheduleProblem({ ...t, lastResult: '', lastRun: 'N/A' }), 'Nightly: no result yet');
 });
+test('run metrics sum work and waiting per run, stage and reason within the window', () => {
+  const { cfg, write } = fixture();
+  fs.mkdirSync(path.join(cfg.ticketLogs, 'timing'));
+  const at = Date.parse('2026-12-30T08:00:00Z');
+  write(path.join(cfg.ticketLogs, 'timing', 'RPI-1.json'), { ticket: 'RPI-1', runs: [
+    { id: 'old', started: '2026-12-01T00:00:00Z', rows: [{ stage: 'x', execMin: 99, waitMin: 0 }] },
+    { id: 'a', mode: 'auto', started: '2026-12-29T05:00:00Z', rows: [
+      { stage: '\u00c2\u00a70 Scope', start: '2026-12-29T05:00:00Z', end: '2026-12-29T05:02:00Z', execMin: 2, waitMin: 0, status: 'PASS' },
+      { stage: '\u00c2\u00a74 Review', start: '2026-12-29T05:02:00Z', end: '2026-12-29T05:12:00Z', execMin: 1, waitMin: 9, waitReason: 'review agent', status: 'PASS' },
+      { stage: '\u00c2\u00a78.1 Publish', start: '2026-12-29T05:15:00Z', end: '2026-12-29T05:20:00Z', execMin: 0, waitMin: 5, waitReason: 'user decision', status: 'BLOCKED' },
+      { stage: '\u00c2\u00a74 review', start: '2026-12-29T07:20:00Z', end: '2026-12-29T07:21:00Z', execMin: 1, waitMin: 0, status: 'PASS' }] }] }, true);
+  const m = R.readRunMetrics(cfg, 7, at).items;
+  assert.equal(m.runs.length, 1);
+  // 3 min idle before Publish (under 5, ignored) and 120 min after the BLOCKED stage until the resume.
+  assert.deepEqual([m.runs[0].execMin, m.runs[0].waitMin, m.runs[0].ended, m.runs[0].last, m.runs[0].lastStatus],
+    [4, 134, '2026-12-29T07:21:00Z', '\u00a74 review', 'PASS']);
+  assert.deepEqual(m.stages[0], { name: '\u00a74 Review', min: 11, runs: 1 });
+  assert.deepEqual(m.waits, [{ reason: 'stopped: user decision', min: 120 }, { reason: 'review agent', min: 9 }, { reason: 'user decision', min: 5 }]);
+});

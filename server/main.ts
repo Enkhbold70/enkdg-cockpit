@@ -78,6 +78,7 @@ function refreshFiles() {
   state.queue = R.readQueue(cfg);
   state.relay = R.readRelay(cfg);
   state.tickets = R.readTickets(cfg);
+  state.metrics = R.readRunMetrics(cfg);
   state.vms = R.readVms(cfg);
   state.reviews = R.readReviewQueue(cfg);
   state.folders = folders(cfg);
