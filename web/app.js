@@ -183,6 +183,99 @@ function renderNeeds(d) {
       : n.url ? el('a', { href: n.url }, n.url.startsWith('#') ? 'View' : 'Open') : null)));
 }
 
+// ---------------------------------------------------------------- overview dashboard
+const minText = m => (m == null ? '?' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`);
+/** Where each active ticket stands: one column per phase, a ticket in exactly one. */
+function flowOf(t, q) {
+  const a = agentOf(t.ticket);
+  if (q && q.status === 'DONE') return 'qa';
+  if (q && !['FAILED', 'RELEASED'].includes(q.status)) return 'ci';
+  if (t.paused || prsWaitingOnMe(t.ticket).length || t.stage?.status === 'BLOCKED' || (q && ['FAILED', 'RELEASED'].includes(q.status))
+    || (S.sessions || []).some(s => s.ticket === t.ticket && s.live && ['waiting', 'permission'].includes(s.status))) return 'me';
+  if ((a && !a.idle) || closingOf(t.ticket)) return 'work';
+  return 'stopped';
+}
+const FLOW = [['work', 'Working', 'brand'], ['me', 'Needs me', 'amber'], ['ci', 'In CI', 'blue'], ['qa', 'Handed to QA', 'green'], ['stopped', 'Stopped', '']];
+function renderFlow(d) {
+  const queue = new Map((S.queue?.items || []).map(e => [e.ticket, e]));
+  const cols = Object.fromEntries(FLOW.map(([k]) => [k, []]));
+  // Idle active tickets count too: they land in Stopped unless something else holds them.
+  for (const t of (S.tickets?.items || []).filter(x => x.status === 'active')) cols[flowOf(t, queue.get(t.ticket))].push(t);
+  const why = (t, q) => q ? `CI ${q.status}${q.package?.number ? ` · #${q.package.number}` : ''}` : t.paused ? 'paused'
+    : t.stage ? `${t.stage.name}${t.stage.status === 'OPEN' ? '' : ` · ${t.stage.status}`}` : '';
+  fill('dash-flow', errLine(S.tickets), FLOW.map(([k, label, cls]) => el('div', { class: `flow-col ${cls}` },
+    el('div', { class: 'flow-head' }, el('span', {}, label), pill(String(cols[k].length), cls)),
+    cols[k].length ? cols[k].slice(0, 5).map(t => el('a', { href: '#tickets', class: 'flow-item', 'data-open-ticket': t.ticket, title: 'Open progress and activity' },
+      el('b', {}, t.ticket), el('span', { class: 'muted small' }, why(t, queue.get(t.ticket))))) : el('div', { class: 'muted small' }, '—'),
+    cols[k].length > 5 ? el('a', { href: '#tickets', class: 'small' }, `+${cols[k].length - 5} more`) : null)));
+}
+function renderLive(d) {
+  const rows = [];
+  for (const [key, a] of Object.entries(S.agents?.items || {})) {
+    if (!/^RPI-\d+$/.test(key) || a.idle) continue;
+    const t = (S.tickets?.items || []).find(x => x.ticket === key);
+    rows.push(el('a', { href: '#tickets', class: 'live-row', 'data-open-ticket': key }, dot('green pulse'),
+      el('span', { class: 't' }, el('b', {}, key), ` · ${a.kind === 'close' ? 'closing' : a.dry ? 'dry run' : 'ticket run'}${t?.stage ? ` · ${t.stage.name}` : ''}`),
+      el('span', { class: 'muted small' }, ago(a.started).replace(' ago', ''))));
+  }
+  for (const s of d.liveSessions) {
+    const ask = ['waiting', 'permission'].includes(s.status);
+    rows.push(el('a', { href: '#sessions', class: 'live-row', 'data-log': s.id, 'data-goto': 'sessions' }, dot(ask ? 'amber' : s.status === 'working' ? 'green pulse' : ''),
+      el('span', { class: 't' }, el('b', {}, s.title || s.kind), ` · ${s.status === 'permission' ? 'asks permission' : ask ? 'waiting for you' : s.status}`),
+      el('span', { class: 'muted small' }, ago(s.updatedAt))));
+  }
+  for (const r of (S.labRuns || []).filter(r => r.status === 'running')) {
+    rows.push(el('a', { href: '#vms', class: 'live-row', 'data-open-vm': r.vm }, dot('blue pulse'),
+      el('span', { class: 't' }, el('b', {}, r.vm), ` · ${r.action} for ${r.ticket}`), el('span', { class: 'muted small' }, ago(r.startedAt).replace(' ago', ''))));
+  }
+  if (S.relayHost?.session?.live) rows.push(el('div', { class: 'live-row' }, dot('green'), el('span', { class: 't' }, el('b', {}, 'CI relay'), ' · hosted here')));
+  $('live-count').textContent = String(rows.length);
+  $('live-count').className = `pill ${rows.length ? 'green' : ''}`;
+  fill('dash-live', rows.length ? rows : empty('Nothing is running.'));
+}
+const PR_GROUPS = [['YOU', 'On me', 'amber'], ['WAITING', 'On others', 'blue'], ['BLOCKED', 'Blocked', 'red'], ['READY', 'Ready', 'green']];
+function renderDashPrs(d) {
+  if (!S.prs) return fill('dash-prs', skeleton(2));
+  const groupOf = p => p.Group || (p.WaitingOn === 'me' ? 'YOU' : 'WAITING');
+  const n = Object.fromEntries(PR_GROUPS.map(([g]) => [g, d.prsMine.filter(p => groupOf(p) === g).length]));
+  const total = d.prsMine.length, red = d.prsMine.filter(p => p.CI === 'red').length;
+  fill('dash-prs', errLine(S.prs),
+    el('div', { class: 'big' }, el('b', {}, String(total)), el('span', { class: 'muted' }, ' open')),
+    total ? el('div', { class: 'seg', role: 'img', 'aria-label': PR_GROUPS.map(([g, l]) => `${l} ${n[g]}`).join(', ') },
+      PR_GROUPS.filter(([g]) => n[g]).map(([g, l, c]) => el('span', { style: `flex:${n[g]};background:var(--${c})`, title: `${l}: ${n[g]}` }))) : null,
+    el('div', { class: 'legend' }, PR_GROUPS.map(([g, l, c]) => el('span', {}, el('i', { style: `background:var(--${c})` }), `${l} ${n[g]}`))),
+    el('div', { class: 'dkv' }, el('span', {}, 'Red CI'), pill(String(red), red ? 'red' : 'green')),
+    el('div', { class: 'dkv' }, el('span', {}, 'Review requests for me'), pill(String(d.toReview.length), d.toReview.length ? 'amber' : 'green')),
+    el('div', { class: 'dkv' }, el('span', {}, 'Approvals queued'), pill(String(d.reviewWait), d.reviewWait ? 'amber' : '')));
+}
+function renderDashVms(d) {
+  fill('dash-vms', errLine(S.vms), d.vms.length ? d.vms.map(v => {
+    const run = labRunsOf(v.name).find(r => r.status === 'running');
+    const [cls, word] = v.busy || run ? ['red', run ? run.action : 'busy'] : v.lease ? ['amber', v.lease.ticket || 'leased']
+      : (v.assigned || []).length ? ['blue', `planned ${v.assigned.join(', ')}`] : ['green', 'free'];
+    return el('a', { href: '#vms', class: `vm-tile ${cls}`, 'data-open-vm': v.name, title: `${v.name}: ${word}` },
+      el('b', {}, v.name), el('span', { class: 'small' }, word));
+  }) : empty('No VMs in the inventory.'));
+}
+function renderDashCi() {
+  const done = (S.queue?.items || []).filter(e => e.times?.totalMin != null).sort((a, b) => Date.parse(b.times.done || b.times.queued) - Date.parse(a.times.done || a.times.queued)).slice(0, 6);
+  if (!done.length) return fill('dash-ci', errLine(S.queue), empty('No finished handoffs yet.'));
+  const max = Math.max(...done.map(e => e.times.totalMin || 0), 1);
+  // Median: one ticket that sat for days would swamp an average.
+  const sorted = done.map(e => e.times.totalMin).sort((a, b) => a - b), mid = sorted.length >> 1;
+  const median = sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+  const parts = [['waitMin', 'Wait', 'muted'], ['buildMin', 'Build', 'blue'], ['handoffMin', 'Handoff', 'brand2']];
+  fill('dash-ci', errLine(S.queue),
+    el('div', { class: 'big' }, el('b', {}, minText(median)), el('span', { class: 'muted' }, ` median of last ${done.length}`)),
+    done.map(e => el('div', { class: 'bar-row', title: parts.map(([k, l]) => `${l}: ${minText(e.times[k])}`).join('\n') },
+      el('a', { href: '#ci', 'data-open-ticket': e.ticket }, e.ticket),
+      el('div', { class: 'cbar', style: `width:${Math.max(4, (e.times.totalMin / max) * 100)}%` },
+        parts.map(([k, , c]) => e.times[k] ? el('span', { style: `flex:${e.times[k]};background:var(--${c})` }) : null)),
+      el('span', { class: 'muted small' }, minText(e.times.totalMin)))),
+    el('div', { class: 'legend' }, parts.map(([, l, c]) => el('span', {}, el('i', { style: `background:var(--${c})` }), l))));
+}
+function renderDash(d) { renderFlow(d); renderLive(d); renderDashPrs(d); renderDashVms(d); renderDashCi(); }
+
 // The ticket's own Claude process (claude -n KEY or close-KEY), if one is running on this machine.
 const agentOf = key => S.agents?.items?.[key];
 // Windows opened from here in the last 2 minutes that the process scan may not have seen yet.
@@ -852,6 +945,8 @@ document.addEventListener('click', e => {
   if (repoRow && !e.target.closest('button, a, input, select, summary')) openRepo(repoRow.dataset.repo);
   const tk = e.target.closest('[data-open-ticket]');
   if (tk) { e.preventDefault(); openTicket(tk.dataset.openTicket); }
+  const vmLink = e.target.closest('[data-open-vm]');
+  if (vmLink) { e.preventDefault(); openVm(vmLink.dataset.openVm); }
   if (e.target.closest('[data-vm-fresh]')) { drawer.fresh = true; loadDrawer(); }
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && drawer.key) closeDrawer(); });
@@ -1552,7 +1647,7 @@ document.addEventListener('click', e => { const b = e.target.closest?.('[data-se
 function render() {
   if (!S) return;
   const d = derive();
-  for (const f of [renderNav, renderStatus, renderHeader, renderStats, renderNeeds, renderTickets, renderCi, renderPrs, renderSessions, renderSchedules, renderVms, renderRepos, renderSettings, renderForms, renderDrawerHead]) {
+  for (const f of [renderNav, renderStatus, renderHeader, renderStats, renderNeeds, renderDash, renderTickets, renderCi, renderPrs, renderSessions, renderSchedules, renderVms, renderRepos, renderSettings, renderForms, renderDrawerHead]) {
     try { f(d); } catch (e) { console.error(f.name, e); }
   }
   document.title = d.needs.length ? `(${d.needs.length}) Dev Cockpit` : 'Dev Cockpit';
