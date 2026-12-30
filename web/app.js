@@ -622,12 +622,17 @@ function ciTimes(e) {
 }
 // Your one-word OK for a queued approval, as a button.
 // An approve run for the PR that is live, or ended under a minute ago (before the queue file refreshes).
-const approving = pr => (S.sessions || []).find(s => s.subject === `approve:${pr}` && (s.live || Date.now() - Date.parse(s.updatedAt) < 60_000));
+// The approve run of a PR, while it runs and for 30 minutes after, so its result stays on the row until GitHub data catches up.
+const approving = pr => (S.sessions || []).find(s => s.subject === `approve:${pr}` && (s.live || Date.now() - Date.parse(s.updatedAt) < 30 * 60_000));
+// The skill ends with "I posted your approval on <pr>" once GitHub accepted it.
+const approvedPosted = s => !s.live && s.status !== 'failed' && /\bposted\b.*\bapprov/i.test(s.message || '');
 const approveBtn = pr => {
   const s = approving(pr);
-  if (s) return el('a', { href: '#sessions', 'data-log': s.id, 'data-goto': 'sessions' },
-    pill(s.live ? `Approving · ${ago(s.createdAt).replace(' ago', '')}` : s.status === 'failed' ? 'Approve failed · see log' : 'Approve run finished', s.status === 'failed' ? 'red' : 'blue'));
-  return approveButton(pr);
+  if (!s) return approveButton(pr);
+  const log = (text, cls, title) => el('a', { href: '#sessions', 'data-log': s.id, 'data-goto': 'sessions', title }, pill(text, cls));
+  if (s.live) return log(`Posting approval · ${ago(s.createdAt).replace(' ago', '')}`, 'blue', s.message || '');
+  if (approvedPosted(s)) return log(`Approved on GitHub · ${clock(s.updatedAt).slice(0, 5)}`, 'green', s.message);
+  return log(s.status === 'failed' ? 'Approve failed · see log' : 'Not approved · see log', s.status === 'failed' ? 'red' : 'amber', s.message || '');
 };
 const approveButton = pr => el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'review.approve', 'data-pr': pr,
   'data-confirm': `Approve ${pr} on GitHub under your account?\n\nRuns /review-queue approve ${pr}: it posts the approval it drafted, pinned to the commit it reviewed. If new commits arrived since, the skill does not approve.` }, 'Approve');
@@ -836,6 +841,7 @@ function renderToReview(tab) {
     const queuedOk = (S.reviews?.items?.approvals || []).find(x => x.pr === r.pr);
     if (r.enough) side = pill(`${r.devApprovals} approvals · enough`, 'green', 'Two developer approvals: no more review needed');
     // Reviewed already: the approval waits for your OK, so another review run would find nothing to do.
+    else if (!queuedOk && approving(r.pr) && !approving(r.pr).live && approvedPosted(approving(r.pr)) && !reviewedAtHead(r)) side = approveBtn(r.pr);
     else if (queuedOk && !busy) side = approving(r.pr) ? approveBtn(r.pr) : [pill('Approval queued · your OK', 'amber',
       `Reviewed at ${queuedOk.detail || 'its head'}. Another review run would post nothing.`), approveBtn(r.pr)];
     else if (qpos) side = [pill(`Queued #${qpos}`, 'blue', 'Starts when the running review finishes'),
@@ -2021,5 +2027,13 @@ fetch('/api/state').then(r => r.json()).then(s => { token = s.token; S = s; rend
 const es = new EventSource('/api/events');
 es.onopen = () => { live = true; if (S) renderStatus(); };
 es.onerror = () => { live = false; if (S) renderStatus(); };
-es.addEventListener('state', ev => { S = JSON.parse(ev.data); live = true; render(); });
+// An approve run that just ended changes GitHub: read the review lists again so the row moves on.
+const approveLive = new Set();
+es.addEventListener('state', ev => {
+  S = JSON.parse(ev.data); live = true;
+  const now = new Set((S.sessions || []).filter(s => s.live && s.subject?.startsWith('approve:')).map(s => s.id));
+  if ([...approveLive].some(id => !now.has(id))) { refresh('requests'); refresh('reviews'); }
+  approveLive.clear(); now.forEach(id => approveLive.add(id));
+  render();
+});
 setInterval(render, 60_000); // keeps relative times current
