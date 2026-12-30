@@ -280,7 +280,7 @@ function cardActions(t, q, running) {
   // Never reached CI and idle a day: an abandoned run you may close (the server checks the same).
   if (!q && (t.idleHours ?? 0) >= 24) return [btn('ghost', { 'data-cmd': 'ticket.close', 'data-ticket': t.ticket,
     'data-confirm': `Close ${t.ticket}? It never reached CI and has been idle ${t.idleHours} h.\n\nRuns /tickets finish ${t.ticket} here, under Sessions. It asks for your yes to take over the old session, then runs Stop-Ticket: the ticket is marked done and any VM it names is freed. Unfinished work stays in its worktree and branch; nothing is pushed, and Jira is not touched.\n\nIf the work should go on, press Resume instead.` }, 'Close'), resume];
-  if (q?.status === 'READY' && !relayRunning()) return [btn('primary', { 'data-cmd': 'relay.launch',
+  if (q && !['DONE', 'FAILED', 'RELEASED'].includes(q.status) && !relayRunning()) return [btn('primary', { 'data-cmd': 'relay.launch',
     'data-confirm': 'Open a new terminal window running /ci-relay?\n\nIt finishes every ticket handed to the CI queue (build note, development result, Pending QA). Only one relay may be live; the cockpit refuses if one is.' }, 'Run /ci-relay'), resume];
   return [resume];
 }
@@ -361,7 +361,13 @@ function renderCi(d) {
   $('ci-count').textContent = `${d.queueOpen.length} open`;
   if (!sec.items.length) return fill('ci-list', errLine(sec), empty('The CI queue is empty.'));
   const firstClosed = sec.items.find(e => e.status === 'DONE');
-  fill('ci-list', errLine(sec), sec.items.flatMap(e => [e === firstClosed ? el('div', { class: 'divider muted small' }, 'Finished') : null, ciEntry(e)]));
+  // The relay watches builds too, so offer it whenever open entries exist and no relay is live.
+  const relayBar = d.queueOpen.length > 0 && !relayRunning() ? el('div', { class: 'toolbar' },
+    pill(S.relay?.never ? 'Relay not running' : 'Relay stale', 'amber'),
+    el('span', { class: 'muted small' }, `${d.queueOpen.length} open ${d.queueOpen.length === 1 ? 'entry needs' : 'entries need'} /ci-relay to finish`),
+    el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'relay.launch',
+      'data-confirm': 'Open a new terminal window running /ci-relay?\n\nIt finishes every ticket handed to the CI queue (build note, development result, Pending QA). Only one relay may be live; the cockpit refuses if one is.' }, 'Run /ci-relay')) : null;
+  fill('ci-list', errLine(sec), relayBar, sec.items.flatMap(e => [e === firstClosed ? el('div', { class: 'divider muted small' }, 'Finished') : null, ciEntry(e)]));
 }
 function ciEntry(e) {
   {
