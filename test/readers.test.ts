@@ -206,6 +206,8 @@ test('run metrics sum work and waiting per run, stage and reason within the wind
   // 3 min idle before Publish (under 5, ignored) and 120 min after the BLOCKED stage until the resume.
   assert.deepEqual([m.runs[0].execMin, m.runs[0].waitMin, m.runs[0].ended, m.runs[0].last, m.runs[0].lastStatus],
     [4, 134, '2026-12-29T07:21:00Z', '\u00a74 review', 'PASS']);
-  assert.deepEqual(m.stages[0], { name: '\u00a74 Review', min: 11, runs: 1 });
-  assert.deepEqual(m.waits, [{ reason: 'stopped: user decision', min: 120 }, { reason: 'review agent', min: 9 }, { reason: 'user decision', min: 5 }]);
+  // Waiting for the user: the 120 min stop plus the 5 min logged on the BLOCKED stage.
+  assert.deepEqual([m.runs[0].waitMeMin, m.runs[0].topStage, m.runs[0].topStageMin], [125, '\u00a74 Review', 11]);
+  assert.deepEqual(m.stages[0], { name: '\u00a74 Review', min: 11, runs: 1, tickets: ['RPI-1'] });
+  assert.deepEqual(m.waits, [{ reason: 'stopped: user decision', min: 120, tickets: ['RPI-1'] }, { reason: 'review agent', min: 9, tickets: ['RPI-1'] }, { reason: 'user decision', min: 5, tickets: ['RPI-1'] }]);
 });

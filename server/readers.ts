@@ -100,47 +100,67 @@ export function readStage(cfg: Config, ticket: string): TicketView['stage'] | un
 }
 
 // ---------------------------------------------------------------- run metrics (TicketLogs\timing)
-export interface RunMetric { ticket: string; mode?: string; started: string; ended?: string; execMin: number; waitMin: number; last: string; lastStatus: string }
-export interface RunMetrics { runs: RunMetric[]; stages: { name: string; min: number; runs: number }[]; waits: { reason: string; min: number }[] }
+export interface RunMetric {
+  ticket: string; mode?: string; started: string; ended?: string; execMin: number; waitMin: number; last: string; lastStatus: string;
+  /** Part of waitMin spent on a decision or answer from the user. */
+  waitMeMin: number;
+  /** The stage that took longest in this run (work plus waiting). */
+  topStage?: string; topStageMin?: number;
+}
+export interface RunMetrics {
+  runs: RunMetric[]; stages: { name: string; min: number; runs: number; tickets: string[] }[]; waits: { reason: string; min: number; tickets: string[] }[];
+}
 
 /** Ticket runs started in the last `days`, with where their time went (work vs waiting, by stage and wait reason). */
 export function readRunMetrics(cfg: Config, days = 7, at = Date.now()): Section<RunMetrics> {
   const dir = path.join(cfg.ticketLogs, 'timing'), since = at - days * 86_400_000;
   const out: RunMetrics = { runs: [], stages: [], waits: [] };
   if (!fs.existsSync(dir)) return { at: now(), items: out };
-  const stages = new Map<string, { name: string; min: number; runs: Set<string> }>(), waits = new Map<string, number>();
+  const stages = new Map<string, { name: string; min: number; runs: Set<string>; tickets: Set<string> }>();
+  const waits = new Map<string, { min: number; tickets: Set<string> }>();
+  const addWait = (why: string, min: number, ticket: string) => {
+    const w = waits.get(why) ?? { min: 0, tickets: new Set<string>() };
+    w.min += min; w.tickets.add(ticket); waits.set(why, w);
+  };
   for (const f of fs.readdirSync(dir).filter(f => /^RPI-\d+\.json$/i.test(f))) {
     const r = readJson<any>(path.join(dir, f));
     if (r.error) return { at: now(), items: out, error: `${f}: ${r.error}` };
     for (const run of r.value?.runs ?? []) {
       if (!run.started || Date.parse(run.started) < since) continue;
       const rows: any[] = run.rows ?? [], key = `${r.value.ticket}/${run.id ?? run.started}`;
-      const m: RunMetric = { ticket: r.value.ticket, mode: run.mode, started: run.started, execMin: 0, waitMin: 0, last: '', lastStatus: '' };
+      const m: RunMetric = { ticket: r.value.ticket, mode: run.mode, started: run.started, execMin: 0, waitMin: 0, last: '', lastStatus: '', waitMeMin: 0 };
+      const byStage = new Map<string, { name: string; min: number }>();
+      const isMe = (why: string) => /user|decision|answer/i.test(why);
       let prev: any = null;
       for (const row of rows) {
         const name = String(row.stage ?? '').replace(/Â§/g, '§'), ex = Number(row.execMin) || 0, wt = Number(row.waitMin) || 0;
         m.execMin += ex; m.waitMin += wt;
         if (row.end && (!m.ended || row.end > m.ended)) m.ended = row.end;
         // Stage names drift in case between runs ("§7 Deploy" / "§7 deploy"); merge them.
-        const sk = name.toLowerCase(), s = stages.get(sk) ?? { name, min: 0, runs: new Set<string>() };
-        s.min += ex + wt; s.runs.add(key); stages.set(sk, s);
-        if (wt > 0) { const why = String(row.waitReason ?? '').trim() || 'unknown'; waits.set(why, (waits.get(why) ?? 0) + wt); }
+        const sk = name.toLowerCase(), s = stages.get(sk) ?? { name, min: 0, runs: new Set<string>(), tickets: new Set<string>() };
+        s.min += ex + wt; s.runs.add(key); if (ex + wt > 0) s.tickets.add(m.ticket); stages.set(sk, s);
+        const own = byStage.get(sk) ?? { name, min: 0 }; own.min += ex + wt; byStage.set(sk, own);
+        const reason = String(row.waitReason ?? '').trim() || 'unknown';
+        if (wt > 0) { addWait(reason, wt, m.ticket); if (isMe(reason)) m.waitMeMin += wt; }
         // A stop between stages (BLOCKED, then a resume later) is logged as 0 min; count the gap as waiting.
         const gap = prev?.end && row.start ? (Date.parse(row.start) - Date.parse(prev.end)) / 60_000 : 0;
         if (gap >= 5) {
           const why = prev.status === 'BLOCKED' ? `stopped: ${String(prev.waitReason ?? '').trim() || 'blocked'}` : 'idle between stages';
-          m.waitMin += Math.round(gap); waits.set(why, (waits.get(why) ?? 0) + Math.round(gap));
+          m.waitMin += Math.round(gap); addWait(why, Math.round(gap), m.ticket);
+          if (isMe(why)) m.waitMeMin += Math.round(gap);
         }
         prev = row;
       }
       const lastRow = rows.at(-1);
       m.last = String(lastRow?.stage ?? '').replace(/Â§/g, '§'); m.lastStatus = lastRow?.status ?? '';
+      const top = [...byStage.values()].sort((a, b) => b.min - a.min)[0];
+      if (top?.min) { m.topStage = top.name; m.topStageMin = top.min; }
       out.runs.push(m);
     }
   }
   out.runs.sort((a, b) => b.started.localeCompare(a.started));
-  out.stages = [...stages.values()].map(s => ({ name: s.name, min: s.min, runs: s.runs.size })).sort((a, b) => b.min - a.min);
-  out.waits = [...waits].map(([reason, min]) => ({ reason, min })).sort((a, b) => b.min - a.min);
+  out.stages = [...stages.values()].map(s => ({ name: s.name, min: s.min, runs: s.runs.size, tickets: [...s.tickets] })).sort((a, b) => b.min - a.min);
+  out.waits = [...waits].map(([reason, w]) => ({ reason, min: w.min, tickets: [...w.tickets] })).sort((a, b) => b.min - a.min);
   return { at: now(), items: out };
 }
 

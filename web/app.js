@@ -152,7 +152,7 @@ function renderHeader() {
 
 // ---------------------------------------------------------------- overview metrics (what no other tab shows)
 const DAY = 86_400_000;
-const minText = m => (m == null || !isFinite(m) ? '–' : m < 60 ? `${Math.round(m)} min` : m < 2880 ? `${Math.floor(m / 60)} h ${Math.round(m % 60)} min` : `${Math.round(m / 1440)} d`);
+const minText = m => (m == null || !isFinite(m) ? '–' : m < 60 ? `${Math.round(m)} min` : m < 2880 ? `${Math.floor(m / 60)} h${Math.round(m % 60) ? ` ${Math.round(m % 60)} min` : ''}` : `${Math.round(m / 1440)} d`);
 const median = xs => { const s = xs.filter(x => isFinite(x)).sort((a, b) => a - b), k = s.length >> 1; return !s.length ? NaN : s.length % 2 ? s[k] : (s[k - 1] + s[k]) / 2; };
 const within = (iso, days) => iso && Date.now() - Date.parse(iso) < days * DAY;
 // A CI entry went red at least once: its status or any relay log line says FAILED or RELEASED.
@@ -160,46 +160,59 @@ const wentRed = e => ['FAILED', 'RELEASED'].includes(e.status) || (e.log || []).
 function metricCard(label, value, sub, accent, tip) {
   return el('div', { class: 'stat', style: `--accent: var(--${accent})`, title: tip }, el('div', { class: 'k' }, label), el('div', { class: 'v' }, value), el('div', { class: 's' }, sub));
 }
+const keys = (xs, n = 3) => (xs.length ? `${xs.slice(0, n).join(', ')}${xs.length > n ? ` +${xs.length - n}` : ''}` : 'none');
 function renderStats(d) {
-  const M = S.metrics?.items || { runs: [], stages: [], waits: [] }, runs = M.runs;
-  const queue = S.queue?.items || [], q7 = queue.filter(e => within(e.enqueuedAt || e.pushedAt, 7));
+  const runs = S.metrics?.items?.runs || [];
+  const queue = S.queue?.items || [];
+  const sent7 = queue.filter(e => within(e.enqueuedAt || e.pushedAt, 7));
+  const qa7 = queue.filter(e => e.times?.done && within(e.times.done, 7));
   const done14 = queue.filter(e => e.times?.done && within(e.times.done, 14));
   const settled14 = queue.filter(e => within(e.enqueuedAt || e.pushedAt, 14) && (e.status === 'DONE' || wentRed(e)));
-  const firstPass = settled14.filter(e => !wentRed(e)).length;
-  const runMin = runs.map(r => r.execMin + r.waitMin), exec = runs.reduce((s, r) => s + r.execMin, 0), wait = runs.reduce((s, r) => s + r.waitMin, 0);
-  const onMe = M.waits.filter(w => /user|me\b|you/i.test(w.reason)).reduce((s, w) => s + w.min, 0);
-  const topWait = M.waits[0];
-  const reqAge = Math.max(0, ...d.toReview.map(r => (Date.now() - Date.parse(r.createdAt)) / DAY));
-  const myIdle = Math.max(0, ...d.prsMine.map(p => p.IdleDays ?? 0));
+  const red14 = settled14.filter(wentRed);
+  const waitedMe = runs.reduce((s, r) => s + (r.waitMeMin || 0), 0);
+  const meTickets = [...new Set(runs.filter(r => r.waitMeMin).map(r => r.ticket))];
+  const oldest = d.toReview.reduce((a, r) => (!a || r.createdAt < a.createdAt ? r : a), null);
   fill('stats',
-    metricCard('Published, 7 days', String(q7.length), `${plural(runs.length, 'ticket run')} · ${done14.filter(e => within(e.times.done, 7)).length} handed to QA`, 'brand',
-      'Tickets handed to the CI queue (PR opened) in the last 7 days; runs counted from TicketLogs\\timing.'),
-    metricCard('Run time, median', minText(median(runMin)), runs.length ? `${Math.round((wait / Math.max(1, exec + wait)) * 100)}% of it waiting` : 'no runs in 7 days', 'blue',
-      'Work plus waiting per /ticket-work run started in the last 7 days.'),
-    metricCard('Waiting on me, 7 days', minText(onMe), topWait ? `top wait: ${topWait.reason} (${minText(topWait.min)})` : 'no waits recorded', onMe ? 'amber' : 'green',
-      'Run time spent on a decision or answer from you, from the stage wait reasons.'),
-    metricCard('CI to QA, median', minText(median(done14.map(e => e.times.totalMin))), `build ${minText(median(done14.map(e => e.times.buildMin)))} · ${plural(done14.length, 'handoff')} in 14 d`, 'brand2',
-      'From CI queue entry to Pending QA, finished handoffs only.'),
-    metricCard('CI first pass', settled14.length ? `${firstPass}/${settled14.length}` : '–', settled14.length - firstPass ? `${settled14.length - firstPass} went red or were released` : 'no red builds in 14 d',
-      settled14.length - firstPass ? 'red' : 'green', 'Settled CI entries in 14 days that reached QA without a red build or a release back to the owner.'),
-    metricCard('Review backlog', S.requests ? String(d.toReview.length) : '…', S.requests ? `oldest ${Math.round(reqAge)} d · my oldest PR idle ${myIdle} d` : 'loading', d.toReview.length ? 'amber' : 'green',
-      'PRs that request my review and still need it; age from when the PR was opened.'));
+    metricCard('Tickets sent to CI, last 7 days', String(sent7.length), keys(sent7.map(e => e.ticket)), 'brand',
+      'Tickets whose PR was opened and whose build was queued (CI queue entries created in the last 7 days).'),
+    metricCard('Tickets handed to QA, last 7 days', String(qa7.length), keys(qa7.map(e => e.ticket)), 'green',
+      'CI queue entries finished in the last 7 days: build passed, installer posted, ticket moved to Pending QA.'),
+    metricCard('Time runs waited for you, last 7 days', minText(waitedMe), meTickets.length ? `stopped for your decision: ${keys(meTickets)}` : 'no run stopped for you', waitedMe ? 'amber' : 'green',
+      'Time /ticket-work runs sat stopped until you decided or answered (logged waits plus the gap until the resume).'),
+    metricCard('CI queue to Pending QA, typical', minText(median(done14.map(e => e.times.totalMin))), done14.length ? `median of ${done14.length}; the build itself ${minText(median(done14.map(e => e.times.buildMin)))}` : 'no handoff in 14 days', 'brand2',
+      'Median time from the CI queue entry to Pending QA over handoffs finished in the last 14 days; the rest is waiting for a builder and the relay.'),
+    metricCard('Builds green on the first try', settled14.length ? `${settled14.length - red14.length} of ${settled14.length}` : '–', red14.length ? `red or sent back: ${keys(red14.map(e => e.ticket))}` : 'last 14 days, none red',
+      red14.length ? 'red' : 'green', 'CI queue entries of the last 14 days that reached QA without a red build or a release back to the ticket owner.'),
+    metricCard('PRs waiting for your review', S.requests ? String(d.toReview.length) : '…', oldest ? `oldest: ${oldest.pr}, opened ${Math.round((Date.now() - Date.parse(oldest.createdAt)) / DAY)} d ago` : S.requests ? 'none' : 'loading',
+      d.toReview.length ? 'amber' : 'green', 'Open PRs that request your review and still need it.'));
 }
-// Where run time went in the last 7 days, and the runs themselves.
+// One row per ticket: what its /ticket-work runs of the last 7 days spent their time on. Plain minutes, no averages.
 function renderRunTime() {
-  const M = S.metrics?.items || { runs: [], stages: [], waits: [] };
-  const total = M.stages.reduce((s, x) => s + x.min, 0) || 1;
-  fill('run-stages', errLine(S.metrics), M.stages.length ? [
-    ...M.stages.slice(0, 6).map(s => el('div', { class: 'bar-row' }, el('span', { class: 'ellipsis', title: s.name }, s.name),
-      el('div', { class: 'cbar' }, el('span', { style: `width:${Math.max(2, (s.min / M.stages[0].min) * 100)}%;background:var(--blue)` })),
-      el('span', { class: 'muted small' }, `${minText(s.min)} · ${Math.round((s.min / total) * 100)}%`))),
-    M.waits.length ? el('div', { class: 'sub-head' }, 'Waiting, by reason') : null,
-    ...M.waits.slice(0, 4).map(w => el('div', { class: 'dkv' }, el('span', {}, w.reason), el('span', { class: 'muted small' }, minText(w.min)))),
-  ] : empty('No ticket runs in the last 7 days.'));
-  fill('run-list', M.runs.length ? M.runs.slice(0, 8).map(r => el('a', { href: '#tickets', class: 'live-row', 'data-open-ticket': r.ticket, title: `Started ${fmt(r.started)}${r.ended ? ` · last stage ended ${fmt(r.ended)}` : ''}` },
-    dot(r.lastStatus === 'PASS' ? 'green' : r.lastStatus === 'BLOCKED' || r.lastStatus === 'FAIL' ? 'red' : r.lastStatus === 'OPEN' ? 'blue pulse' : ''),
-    el('span', { class: 't' }, el('b', {}, r.ticket), `${r.mode && r.mode !== 'auto' ? ` (${r.mode})` : ''} · ${r.last}${r.lastStatus && r.lastStatus !== 'PASS' ? ` · ${r.lastStatus}` : ''}`),
-    el('span', { class: 'muted small' }, `${minText(r.execMin)} work · ${minText(r.waitMin)} wait`))) : empty('No ticket runs in the last 7 days.'));
+  const runs = S.metrics?.items?.runs || [];
+  const by = new Map();
+  for (const r of runs) {
+    const t = by.get(r.ticket) || { ticket: r.ticket, runs: 0, work: 0, me: 0, other: 0, top: null, latest: r };
+    t.runs++; t.work += r.execMin; t.me += r.waitMeMin || 0; t.other += Math.max(0, r.waitMin - (r.waitMeMin || 0));
+    if (r.topStage && (!t.top || r.topStageMin > t.top.min)) t.top = { name: r.topStage, min: r.topStageMin };
+    if (r.started > t.latest.started) t.latest = r;
+    by.set(r.ticket, t);
+  }
+  const rows = [...by.values()].sort((a, b) => b.latest.started.localeCompare(a.latest.started));
+  const head = ['Ticket', 'Runs', 'Agent working', 'Waited for you', 'Other waiting', 'Longest stage', 'Last run: stage · result'];
+  const tips = ['', 'Each /ticket-work start, --resume or --dry counts as one run', 'Minutes the agent spent doing stage work',
+    'Minutes a run sat stopped until you decided or answered', 'Minutes waiting on tools, installs, review agents or idle between stages',
+    'The single stage that took longest in one run', 'Stage and result of the most recent run'];
+  fill('run-table', errLine(S.metrics), rows.length ? el('table', { class: 'grid-table' },
+    el('thead', {}, el('tr', {}, head.map((h, i) => el('th', { title: tips[i] || null }, h)))),
+    el('tbody', {}, rows.map(t => el('tr', {},
+      el('td', {}, el('a', { href: '#tickets', 'data-open-ticket': t.ticket }, t.ticket)),
+      el('td', { class: 'num' }, String(t.runs)),
+      el('td', { class: 'num' }, minText(t.work)),
+      el('td', { class: `num${t.me ? ' warn' : ''}` }, t.me ? minText(t.me) : '–'),
+      el('td', { class: 'num' }, t.other ? minText(t.other) : '–'),
+      el('td', {}, t.top ? `${t.top.name} (${minText(t.top.min)})` : '–'),
+      el('td', { class: ['BLOCKED', 'FAIL'].includes(t.latest.lastStatus) ? 'bad' : '' },
+        `${t.latest.last}${t.latest.lastStatus ? ` · ${t.latest.lastStatus}` : ''}${t.latest.mode === 'dry' ? ' (dry run)' : ''}`))))) : empty('No /ticket-work runs in the last 7 days.'));
 }
 
 const AREA_ICON = { STOP: 'stop', CI: 'ci', Ticket: 'ticket', PR: 'pr', Schedule: 'clock', Reader: 'alert' };
