@@ -699,11 +699,15 @@ async function busy(button, fn) {
     applyPending();
   }
 }
+// The token changes when the cockpit restarts; a rejected POST never ran, so fetch the new one and retry once.
+async function freshToken() { token = (await (await fetch('/api/state', { cache: 'no-store' })).json()).token; }
 async function command(id, params, confirmed) {
-  const r = await fetch('/api/command', {
+  const send = () => fetch('/api/command', {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-enkdg-token': token },
     body: JSON.stringify({ id, params, confirmed }),
   });
+  let r = await send();
+  if (r.status === 403) { await freshToken(); r = await send(); }
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
   return body;
@@ -1295,7 +1299,8 @@ $('theme').addEventListener('click', () => { const t = currentTheme() === 'dark'
 
 // ---------------------------------------------------------------- wiring
 async function refresh(what) {
-  await fetch(`/api/refresh${what ? `?what=${what}` : ''}`, { method: 'POST', headers: { 'x-enkdg-token': token } });
+  const send = () => fetch(`/api/refresh${what ? `?what=${what}` : ''}`, { method: 'POST', headers: { 'x-enkdg-token': token } });
+  if ((await send()).status === 403) { await freshToken(); await send(); }
 }
 $('refresh').replaceChildren(icon('refresh'));
 $('refresh').addEventListener('click', async e => {
