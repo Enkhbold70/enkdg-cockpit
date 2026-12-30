@@ -14,6 +14,8 @@ import { repoDetail } from './repodetail.ts';
 import { drainReviews, endClosedTickets, folders, readPending, reviewLock, runCommand } from './commands.ts';
 import { hostedRelay, readRelayHost, relayStep } from './relayhost.ts';
 import { LabRunner } from './labruns.ts';
+import { readHealth } from './health.ts';
+import { readProjects } from './projects.ts';
 
 const cfg = loadConfig();
 const DATA = path.join(ROOT, 'data');
@@ -85,24 +87,36 @@ function refreshFiles() {
   state.reviewLock = reviewLock(cfg);
   state.reviewPending = readPending(DATA);
   state.launches = recentLaunches();
+  state.projects = readProjects(DATA);
+  state.jiraSite = cfg.jiraSite ?? null;
   state.modelChoices = cfg.modelChoices;
   state.defaultModel = (cfg.models.free ?? cfg.models.default).model;
 }
-type AsyncKey = 'repos' | 'schedules' | 'prs' | 'requests' | 'settings' | 'agents' | 'lines';
+type AsyncKey = 'repos' | 'schedules' | 'prs' | 'requests' | 'settings' | 'agents' | 'lines' | 'health' | 'jira';
+// Tickets the Jira view follows: every ticket manifest, plus the tickets projects list.
+const jiraKeys = () => [...(state.tickets?.items ?? []).map((t: any) => t.ticket), ...(state.projects?.items ?? []).flatMap((p: any) => p.tickets)];
 const ASYNC: Record<AsyncKey, () => Promise<unknown>> = {
   repos: () => R.readRepos(cfg), schedules: () => R.readSchedules(cfg), prs: () => R.readPrs(cfg), requests: () => R.readReviewRequests(cfg),
   settings: async () => readSettings(cfg), agents: () => R.readTicketAgents(cfg), lines: () => R.readLineBuilds(cfg),
+  health: () => readHealth(cfg, state.health?.items), jira: () => R.readJira(cfg, jiraKeys()),
 };
+const EMPTY_OBJECT: AsyncKey[] = ['prs', 'agents', 'lines', 'jira'];
 async function refreshAsync(key: AsyncKey) {
   if (busy.has(key)) return;
   busy.add(key); publish();
+  const prev = state[key];
+  let next: any;
   try {
-    state[key] = await ASYNC[key]();
+    next = await ASYNC[key]();
   } catch (e: any) {
-    state[key] = { at: new Date().toISOString(), items: key === 'prs' || key === 'agents' || key === 'lines' ? {} : [], error: e.message };
-  } finally {
-    busy.delete(key); publish();
+    next = { at: new Date().toISOString(), items: EMPTY_OBJECT.includes(key) ? {} : [], error: e.message };
   }
+  // A failed read keeps the last good data, marked with when it was read, instead of showing an empty list.
+  if (next?.error && prev && prev.items != null && (!prev.error || prev.dataAt)) {
+    next = { ...next, items: prev.items, dataAt: prev.dataAt ?? prev.at, ...(prev.opened ? { opened: prev.opened } : {}) };
+  }
+  state[key] = next;
+  busy.delete(key); publish();
 }
 
 let lastSent = '';
@@ -115,7 +129,7 @@ function snapshot() {
     state.relayHost = { ...rh, session: s ? { id: s.id, status: s.status, live: host.isLive(s), updatedAt: s.updatedAt } : null };
   } catch (e: any) { state.relayHost = { enabled: false, error: e.message }; }
   state.needs = R.needsMe({ ...(state as any), cfg });
-  state.refreshing = [...busy].filter(k => k !== 'agents' && k !== 'lines');   // a 15 s poll, not worth a banner
+  state.refreshing = [...busy].filter(k => !['agents', 'lines', 'health', 'jira'].includes(k));   // background polls, not worth a banner
   return state;
 }
 function publish() {
@@ -165,6 +179,9 @@ const server = http.createServer(async (req, res) => {
         const r = await runCommand({ cfg, host, dataDir: DATA, requests: () => state.requests?.items ?? [], script,
           agents: () => (state.agents as any)?.items ?? {}, relay: () => (state.agents as any)?.relay, labs, checkpoints },
           String(b.id ?? ''), b.params ?? {}, b.confirmed === true);
+        // A project's new ticket gets its Jira status at once; a closed window drops off at the next scan.
+        if (String(b.id).startsWith('project.')) void refreshAsync('jira');
+        if (b.id === 'ticket.closeWindow') void refreshAsync('agents');
         publish();
         return json(res, 200, r);
       } catch (e: any) {
@@ -229,6 +246,9 @@ server.listen(PORT, '127.0.0.1', () => {
   void refreshAsync('agents'); setInterval(() => void refreshAsync('agents'), s.files * 1000);
   void refreshAsync('lines'); setInterval(() => void refreshAsync('lines'), 120_000);
   void refreshAsync('settings'); setInterval(() => void refreshAsync('settings'), s.repos * 1000);
+  void refreshAsync('health'); setInterval(() => void refreshAsync('health'), (s.health ?? 120) * 1000);
+  // After the first file read, so the ticket list is known.
+  setTimeout(() => void refreshAsync('jira'), 3_000); setInterval(() => void refreshAsync('jira'), (s.jira ?? 300) * 1000);
   setInterval(() => { for (const c of clients) c.write(': ping\n\n'); }, 25_000);
   setInterval(() => {
     try { if (drainReviews({ cfg, host, dataDir: DATA, requests: () => state.requests?.items ?? [] })) publish(); }

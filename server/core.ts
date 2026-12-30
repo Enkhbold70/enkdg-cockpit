@@ -13,7 +13,11 @@ export interface Config {
   ticketLogs: string;
   repos: Record<string, string>;
   scheduledTasks: (string | { task: string; label?: string; view?: string })[];
-  refreshSeconds: { files: number; repos: number; schedules: number; prs: number; reviews?: number };
+  refreshSeconds: { files: number; repos: number; schedules: number; prs: number; reviews?: number; health?: number; jira?: number };
+  /** Extra reachability checks for the health row (set in config.local.json: internal hosts stay out of git). */
+  health?: { name: string; url?: string; path?: string }[];
+  /** Jira Cloud site, e.g. https://example.atlassian.net; credentials come from scripts\Set-JiraToken.ps1. */
+  jiraSite?: string;
   relayStaleMinutes: number;
   ticketIdleHours: number;
   devRoot: string;

@@ -6,6 +6,8 @@ import { readRelay, readStop, readVms, type ReviewRequest } from './readers.ts';
 import { LAB_ACTIONS, labCommand, lineFolder, type LabAction, type LabParams, type LabRunner } from './labruns.ts';
 import type { SessionHost, SessionKind } from './sessions.ts';
 import { readRelayHost, relayStep, writeRelayHost } from './relayhost.ts';
+import { closeWindow } from './windows.ts';
+import { deleteProject, saveProject, toggleMilestone } from './projects.ts';
 
 export const pauseFile = (cfg: Config, ticket: string) => path.join(cfg.stateDir, 'tickets', `${ticket}.pause`);
 const relayCtx = (ctx: Ctx) => ({ cfg: ctx.cfg, host: ctx.host, dataDir: ctx.dataDir, terminal: ctx.relay });
@@ -21,6 +23,8 @@ export interface Ctx {
   /** Lab runs started from the VM drawer, and the VM's checkpoint names from the Hyper-V host. */
   labs?: LabRunner;
   checkpoints?: (vm: string) => Promise<string[]>;
+  /** Ends an idle ticket window; replaced in tests. */
+  closeWindow?: (pid: number, ticket: string) => Promise<{ pid: number; closed: string }>;
 }
 
 const SNAPSHOT = /^[\w .()+-]{1,120}$/;
@@ -342,6 +346,30 @@ export const COMMANDS: Record<string, Command> = {
       const r = ctx.labs.stop(str(p, 'id', /^[a-f0-9-]{36}$/));
       return { id: r.id, vm: r.vm };
     },
+  },
+  // The idle terminal window of a ticket session: only when its prompt has sat idle (nothing running), so
+  // no owner is cut off mid-step. Ends the claude process and the launcher tab above it.
+  'ticket.closeWindow': {
+    confirm: true,
+    async run(ctx, p) {
+      const ticket = ticketKey(p);
+      const a = ctx.agents?.()[ticket];
+      if (!a) throw new Error(`${ticket} has no open window.`);
+      if (!a.idle) throw new Error(`${ticket}'s session is working (PID ${a.pid}); close its window only when it is idle.`);
+      return { ticket, ...(await (ctx.closeWindow ?? closeWindow)(a.pid, ticket)) };
+    },
+  },
+  'project.save': {
+    confirm: false,
+    run(ctx, p) { const r = saveProject(ctx.dataDir, p, folders(ctx.cfg)); return { id: r.id }; },
+  },
+  'project.delete': {
+    confirm: true,
+    run(ctx, p) { deleteProject(ctx.dataDir, str(p, 'id', /^[\w-]{1,60}$/)); },
+  },
+  'project.milestone': {
+    confirm: false,
+    run(ctx, p) { toggleMilestone(ctx.dataDir, str(p, 'id', /^[\w-]{1,60}$/), Number(p.index)); },
   },
   'stop.set': {
     confirm: true,

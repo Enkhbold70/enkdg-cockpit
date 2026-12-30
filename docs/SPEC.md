@@ -160,6 +160,25 @@ Data: `.vm-inventory.json`, `vm-leases.json`, `vm-*.busy`, `lab-guard-qualified.
 ### 5.9 Activity log
 Every portal action: time (shown in Pacific), action id, parameters, exit code, duration, output file.
 
+### 5.10 Connections (health row) and outages (2026-12-30)
+- A dot per service in the header: GitHub (`gh api rate_limit`), Jira (`scripts\Get-Jira.ps1 -Probe`), and the
+  `health` entries of config.local.json (any HTTP answer counts as up; an untrusted internal certificate too).
+- A reader that fails keeps its last good items with `dataAt`; the page says "showing data from <time>".
+  GitHub down folds every GitHub reader error into one Needs me row. Errors show their first line only.
+- Never present unknown data as a state: no PR data reads "PR status unknown", never "all merged".
+
+### 5.11 Jira (read-only)
+- `scripts\Set-JiraToken.ps1` (run by the user) stores email + API token with DPAPI in %LOCALAPPDATA%\EnkDG.
+  `Get-Jira.ps1` reads status, the Failed QA count and the latest comment per ticket; it never writes.
+- Ticket cards show the Jira status and the round (Failed QA count + 1). Failed QA is a red Needs me row and
+  the card offers "Start round N": `/ticket-work KEY --resume`, which the skill treats as a QA rework round.
+- "Finish run" (Stop-Ticket via /tickets finish) is enabled only after the PRs merge and Jira says QA passed.
+
+### 5.12 Projects
+`data\projects.json`: longer work (Shift4, RFID, a demo) or an idea without a ticket. Name, goal, tickets
+(with Jira status), VMs, links (Confluence specs), milestones, open questions, notes, a folder. "Work on it"
+fills the New session form with the project as context; an idea's session is told to stay local.
+
 ## 6. Session host
 
 - Spawn: `claude.exe -p --input-format stream-json --output-format stream-json --verbose --model <m>

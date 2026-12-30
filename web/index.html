@@ -28,6 +28,7 @@
           <h1 id="greeting">Cockpit</h1>
           <div id="updated" class="muted small"></div>
         </div>
+        <div id="health" class="health" aria-label="Connections"></div>
         <button id="refresh" class="icon-btn tip" type="button" aria-label="Refresh all" data-tip="Refresh all"></button>
       </header>
 
@@ -42,9 +43,9 @@
             <div class="panel-head"><h2>Live now</h2><span id="live-count" class="pill"></span></div>
             <div id="dash-live" class="dash-list"></div>
           </div>
-<div class="panel span3">
-            <div class="panel-head"><h2>Ticket runs, last 7 days</h2><span class="muted small">one row per ticket · each /ticket-work start, resume or dry run is a run · hover a column for its meaning</span></div>
-            <div id="run-table" class="table-wrap"></div>
+          <div class="panel span3">
+            <div class="panel-head"><h2>Projects</h2><span id="dash-projects-count" class="pill"></span><a href="#projects" class="small">All projects</a></div>
+            <div id="dash-projects" class="proj-grid"></div>
           </div>
         </div>
       </section>
@@ -85,6 +86,38 @@
             <summary id="launches-sum"></summary>
             <div id="launches" class="stack"></div>
           </details>
+        </div>
+      </section>
+
+      <section id="projects" class="block">
+        <div class="panel">
+          <div class="panel-head"><h2>Projects</h2><span id="projects-count" class="pill"></span>
+            <button id="project-new" class="primary sm" type="button">New project or idea</button></div>
+          <form id="project-form" class="form" hidden autocomplete="off">
+            <input type="hidden" name="id">
+            <div class="grid">
+              <label>Name <input name="name" required maxlength="80" placeholder="e.g. Shift4 certification, RFID exit gate"></label>
+              <label>Kind <select name="kind"><option value="project">Project (has tickets)</option><option value="idea">Idea (no ticket yet)</option></select></label>
+              <label>Status <select name="status"><option value="active">Active</option><option value="paused">Paused</option><option value="done">Done</option></select></label>
+            </div>
+            <label>Goal <textarea name="goal" rows="2" maxlength="1000" placeholder="What done looks like, in one or two sentences"></textarea></label>
+            <div class="grid">
+              <label>Tickets <input name="tickets" placeholder="RPI-2112, RPI-43"></label>
+              <label>VMs <input name="vms" placeholder="enk23mysql"></label>
+              <label>Folder for sessions <select name="folder" id="project-folder"><option value="">None</option></select></label>
+            </div>
+            <label>Links, one per line: <span class="muted small">label | https://… (Confluence spec, Jira epic, drive)</span>
+              <textarea name="links" rows="3" placeholder="Spec | https://example.atlassian.net/wiki/spaces/RPI/pages/123"></textarea></label>
+            <div class="grid two">
+              <label>Milestones, one per line <span class="muted small">start a line with [x] when done</span>
+                <textarea name="milestones" rows="5" placeholder="[x] Reader talks to the kiosk&#10;Demo on the lab kiosk"></textarea></label>
+              <label>Open questions, one per line <textarea name="questions" rows="5"></textarea></label>
+            </div>
+            <label>Notes <textarea name="notes" rows="4" maxlength="4000"></textarea></label>
+            <div class="actions"><button class="primary" type="submit">Save</button>
+              <button class="ghost" type="button" id="project-cancel">Cancel</button></div>
+          </form>
+          <div id="projects-list" class="proj-list"></div>
         </div>
       </section>
 

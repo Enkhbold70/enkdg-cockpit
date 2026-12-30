@@ -475,3 +475,59 @@ table.grid-table tr:hover td { background: var(--bg2); }
 .next.steps li.me { font-weight: 600; }
 .next.steps li.todo::before { background: transparent; border: 1.5px solid var(--muted); width: 5px; height: 5px; }.next.steps { display: block; }
 .next.steps > b { display: block; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+
+/* connections row in the header */
+.bar { gap: 12px; }
+.health { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-left: auto; align-items: center; font-size: 12px; color: var(--muted); }
+.hdot { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); cursor: default; }
+.hdot.red { color: var(--red); border-color: var(--red); background: var(--red-soft); font-weight: 600; }
+.err.stale { background: var(--amber-soft); color: var(--amber); border-color: transparent; }
+
+/* next steps: links, installer path, buttons */
+.next.steps li { margin-top: 2px; }
+.next.steps li.me { font-weight: 400; }
+.next.steps li.me > div > b, .next.steps li b { font-weight: 600; }
+.next.steps li .path { display: flex; gap: 6px; align-items: center; margin-top: 3px; }
+.next.steps li .path code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+.next.steps li > button { margin-top: 4px; }
+.next.steps li .muted.small { display: block; margin-top: 2px; }
+
+/* stage timeline */
+.timeline { margin: 6px 0 2px; }
+.timeline > summary { list-style: none; cursor: pointer; display: grid; gap: 3px; }
+.timeline > summary::-webkit-details-marker { display: none; }
+.tl-bar { display: flex; gap: 2px; height: 8px; border-radius: 4px; overflow: hidden; }
+.tl-seg { min-width: 3px; background: var(--gray-soft); }
+.tl-seg.green { background: var(--green); } .tl-seg.blue { background: var(--blue); } .tl-seg.red { background: var(--red); }
+.tl-list { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 2px; font-size: 12px; }
+.tl-list li { display: grid; grid-template-columns: 12px 1fr auto auto; gap: 6px; align-items: center; }
+.tl-list li .muted.small { grid-column: 2 / -1; margin-top: -2px; }
+.tl-list .st { color: var(--muted); font-size: 11px; } .tl-list .m { font-variant-numeric: tabular-nums; }
+.tl-list li.red .n { color: var(--red); font-weight: 600; }
+
+/* projects */
+.proj-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.proj-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px; margin-top: 12px; }
+.card.proj .goal { font-size: 13px; line-height: 1.4; margin: 4px 0; }
+.card.proj .goal.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--muted); }
+.card.proj .progress { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.card.proj .progress .cbar { flex: 1; background: var(--gray-soft); }
+.card.proj .progress .cbar span { background: var(--green); }
+.card.proj .links, .card.proj .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.card.proj a.chip { text-decoration: none; color: inherit; display: inline-flex; gap: 4px; align-items: center; }
+.card.proj .chip .i { width: 12px; height: 12px; }
+.milestones { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.milestones li { display: flex; gap: 8px; align-items: center; }
+.milestones li.ok span { color: var(--muted); text-decoration: line-through; }
+.milestones .tick { width: 18px; height: 18px; padding: 0; border-radius: 5px; border: 1.5px solid var(--line); background: var(--panel); display: grid; place-items: center; flex: none; }
+.milestones li.ok .tick { background: var(--green); border-color: var(--green); color: #fff; }
+.milestones .tick .i { width: 12px; height: 12px; }
+.questions { font-size: 13px; margin: 6px 0; } .questions ul { margin: 2px 0 0 18px; padding: 0; }
+.card.proj .notes .pre { white-space: pre-wrap; font-size: 12.5px; margin-top: 4px; }
+.form .grid.two { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.next.steps { min-width: 0; overflow-wrap: anywhere; }
+.next.steps ul { grid-template-columns: minmax(0, 1fr); }
+.next.steps li, .next.steps li > div { min-width: 0; }
+.card > * { min-width: 0; }
+.run > button { flex: none; }
+.run > button { margin-left: auto; }

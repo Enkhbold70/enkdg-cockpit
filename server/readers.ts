@@ -1,7 +1,8 @@
 // Read-only views of the existing tooling state. Nothing here writes outside EnkDG.
 import fs from 'node:fs';
 import path from 'node:path';
-import { claudeSessionsDir, parseCsv, readJson, run, tailLines, type Config } from './core.ts';
+import { claudeSessionsDir, parseCsv, readJson, ROOT, run, tailLines, type Config } from './core.ts';
+import { isNetworkError, shortError, type HealthItem } from './health.ts';
 
 export interface Section<T> { at: string; items: T; error?: string }
 const now = () => new Date().toISOString();
@@ -84,7 +85,8 @@ export interface TicketView {
   created?: string; updated?: string; repos: { name: string; branch?: string; base?: string; path?: string }[];
   audit?: { updated: string; last: string[] }; idleHours?: number; error?: string; lastActivity?: string;
   paused?: string; // when state\tickets\<KEY>.pause was written
-  stage?: { name: string; status: string; start?: string; runStarted?: string; mode?: string; done: number; total: number };
+  stage?: { name: string; status: string; start?: string; runStarted?: string; mode?: string; done: number; total: number;
+    runs?: number; timeline?: { name: string; status: string; start?: string; end?: string; min: number; wait?: string }[] };
 }
 
 /** Where the latest /ticket-work run is, from TicketLogs\timing\<KEY>.json (Add-TimingRow.ps1). */
@@ -94,9 +96,13 @@ export function readStage(cfg: Config, ticket: string): TicketView['stage'] | un
   const row = rows.at(-1);
   if (!row) return undefined;
   // The writer stores "§" as UTF-8 read back as ANSI ("Â§"); show it as written.
-  const name = String(row.stage ?? '').replace(/Â§/g, '§');
+  const fix = (s: unknown) => String(s ?? '').replace(/Â§/g, '§');
+  const name = fix(row.stage);
+  // Every stage of the latest run, for the card's timeline; minutes are work plus logged waiting.
+  const timeline = rows.map(x => ({ name: fix(x.stage), status: x.status ?? '', start: x.start, end: x.end,
+    min: Math.round((Number(x.execMin) || 0) + (Number(x.waitMin) || 0)), wait: /[a-z]/i.test(String(x.waitReason ?? '')) ? String(x.waitReason).trim() : undefined }));
   return { name, status: row.status ?? '', start: row.start, runStarted: run.started, mode: run.mode,
-    done: rows.filter(x => x.status && x.status !== 'OPEN').length, total: rows.length };
+    done: rows.filter(x => x.status && x.status !== 'OPEN').length, total: rows.length, runs: r.value.runs.length, timeline };
 }
 
 // ---------------------------------------------------------------- run metrics (TicketLogs\timing)
@@ -352,6 +358,24 @@ export async function readPrs(cfg: Config): Promise<Section<Record<string, any>>
   }
 }
 
+// ---------------------------------------------------------------- Jira (read-only, via scripts\Get-Jira.ps1)
+export interface JiraIssue { status?: string; category?: string; summary?: string; failedQa?: number; lastFailedQa?: string;
+  comment?: { author: string; at: string; text: string } | null; error?: string }
+
+export async function readJira(cfg: Config, keys: string[]): Promise<Section<Record<string, JiraIssue>> & { setup?: boolean }> {
+  if (!cfg.jiraSite) return { at: now(), items: {}, setup: false };
+  const list = [...new Set(keys.filter(k => /^[A-Z]+-\d+$/.test(k)))].slice(0, 60);
+  if (!list.length) return { at: now(), items: {}, setup: true };
+  const script = path.join(ROOT, 'scripts', 'Get-Jira.ps1');
+  const r = await run('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Site', cfg.jiraSite, '-Keys', list.join(',')], { timeoutMs: 120_000 });
+  const start = r.out.indexOf('{');
+  let j: any = null;
+  try { if (start >= 0) j = JSON.parse(r.out.slice(start)); } catch { /* reported below */ }
+  if (j?.setup === false) return { at: now(), items: {}, setup: false };
+  if (r.code || !j?.items) return { at: now(), items: {}, setup: true, error: `Jira: ${shortError(r.err || r.out) || `exit ${r.code}`}` };
+  return { at: now(), items: j.items, setup: true };
+}
+
 // ---------------------------------------------------------------- /review-queue results
 export interface ReviewRun { title: string; rows: Record<string, string>[]; notes: string[] }
 export interface ReviewQueueView {
@@ -537,6 +561,7 @@ export function needsMe(s: {
   tickets: Section<TicketView[]>; schedules?: Section<TaskView[]>; prs?: Section<Record<string, any>>;
   reviews?: Section<ReviewQueueView>; requests?: Section<ReviewRequest[]>;
   sessions?: { id?: string; title: string; status: string; live?: boolean; oneShot?: boolean; updatedAt?: string; pending?: { tool: string } | null }[]; cfg: Config;
+  health?: { items: HealthItem[] }; jira?: Section<Record<string, JiraIssue>>;
 }): NeedItem[] {
   const out: NeedItem[] = [];
   if (s.stop.set) out.push({ level: 'red', area: 'STOP', text: 'bugfix-agent.STOP is set: all agent work is halted.' });
@@ -546,19 +571,31 @@ export function needsMe(s: {
     else if (x.status === 'waiting' && !x.oneShot && Date.now() - Date.parse(x.updatedAt ?? '') < 86400_000) out.push({ level: 'red', area: 'Session', text: `${x.title} waits for your reply (Sessions)`, session: x.id });
     else if (x.status === 'failed') out.push({ level: 'amber', area: 'Session', text: `${x.title} ended unexpectedly` });
   }
-  if (s.requests?.error) out.push({ level: 'amber', area: 'Reader', text: `review requests: ${s.requests.error}` });
   for (const a of s.reviews?.items.approvals ?? []) {
     out.push({ level: 'amber', area: 'Review', text: `${a.pr}: approval queued, waiting for your OK (/review-queue approve)` });
   }
   for (const h of s.reviews?.items.held ?? []) out.push({ level: 'amber', area: 'Review', text: `${h.pr} held: ${h.reason}` });
-  for (const sec of [s.queue, s.tickets, s.schedules, s.prs, s.reviews]) {
-    if (sec?.error) out.push({ level: 'amber', area: 'Reader', text: sec.error });
+  // An outage is one row, not one PowerShell trace per reader: GitHub down folds every GitHub reader into it.
+  const clock = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString('en-US', { timeZone: s.cfg.timeZone, hour: 'numeric', minute: '2-digit' }) : '?');
+  for (const h of s.health?.items ?? []) {
+    if (h.ok !== false) continue;
+    const kept = h.name === 'GitHub' ? [s.prs, s.requests].map(x => (x as any)?.dataAt).filter(Boolean).sort()[0] : undefined;
+    out.push({ level: 'amber', area: 'Health', text: `${h.name} ${h.detail} since ${clock(h.downSince)}${kept ? `: PR lists show data from ${clock(kept)}` : ''}` });
+  }
+  const ghDown = s.health?.items.some(h => h.name === 'GitHub' && h.ok === false);
+  const readers: [string, Section<any> | undefined, boolean][] = [['CI queue', s.queue, false], ['Tickets', s.tickets, false], ['Schedules', s.schedules, false],
+    ['My PRs', s.prs, true], ['Review requests', s.requests, true], ['Review queue', s.reviews, false], ['Jira', s.jira, false]];
+  for (const [name, sec, github] of readers) {
+    if (!sec?.error || (github && ghDown)) continue;
+    const why = isNetworkError(sec.error) ? 'cannot reach the server (network)' : shortError(sec.error);
+    const kept = (sec as any).dataAt ? ` · showing data from ${clock((sec as any).dataAt)}` : '';
+    out.push({ level: 'amber', area: 'Reader', text: `${name}: ${why}${kept}` });
   }
   for (const e of s.queue.items.filter(x => x.actionable)) {
     if (e.status === 'FAILED') {
       out.push({ level: 'red', area: 'CI', ticket: e.ticket, text: `Build failed (${e.prs?.join(', ') ?? ''})`, url: e.package?.url ?? e.check?.url });
     } else if (!s.relay.alive) {
-      out.push({ level: 'amber', area: 'CI', ticket: e.ticket, text: `${e.status} is waiting, but no CI relay is running` });
+      out.push({ level: 'amber', area: 'CI', ticket: e.ticket, text: `${e.status} is waiting, but the CI handoff (/ci-relay) is not running` });
     }
   }
   for (const t of s.tickets.items) {
@@ -566,6 +603,11 @@ export function needsMe(s: {
     else if (t.status === 'active' && (t.idleHours ?? 0) >= s.cfg.ticketIdleHours) {
       out.push({ level: 'amber', area: 'Ticket', ticket: t.ticket, text: `Active but idle for ${t.idleHours} h` });
     }
+  }
+  for (const t of s.tickets.items) {
+    const j = s.jira?.items?.[t.ticket];
+    if (j?.status === 'Failed QA') out.push({ level: 'red', area: 'Ticket', ticket: t.ticket, url: '#tickets',
+      text: `Failed QA${j.comment ? ` (${j.comment.author}: ${j.comment.text.slice(0, 120)})` : ''}: start round ${(j.failedQa ?? 1) + 1} from its card` });
   }
   for (const t of s.schedules?.items ?? []) {
     if (!t.ok) out.push({ level: 'amber', area: 'Schedule', url: '#schedules', text: scheduleProblem(t) });

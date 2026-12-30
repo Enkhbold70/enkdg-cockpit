@@ -24,6 +24,8 @@ const ICONS = {
   stop: ['M7.86 2h8.28L22 7.86v8.28L16.14 22H7.86L2 16.14V7.86z', 'M9 9h6v6H9z'],
   pulse: ['M22 12h-4l-3 9L9 3l-3 9H2'],
   copy: ['M9 9h11v11H9z', 'M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1'],
+  layers: ['M12 2 2 7l10 5 10-5z', 'M2 17l10 5 10-5', 'M2 12l10 5 10-5'],
+  link: ['M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71', 'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71'],
 };
 function icon(name) {
   const NS = 'http://www.w3.org/2000/svg', s = document.createElementNS(NS, 'svg');
@@ -48,7 +50,12 @@ function el(tag, attrs, ...kids) {
 const pill = (text, cls = '', title) => el('span', { class: `pill ${cls}`, title }, text);
 const dot = (cls = '') => el('span', { class: `dot ${cls}` });
 const fill = (id, ...kids) => $(id).replaceChildren(...kids.flat(Infinity).filter(k => k != null && k !== false));
-const errLine = sec => (sec && sec.error ? el('div', { class: 'err' }, sec.error) : null);
+// A reader that failed: one short line; when it kept its last good data, say how old that data is.
+const shortErr = t => String(t || '').split(/\r?\n/).map(l => l.trim()).find(l => l && !/^(At |\+ |CategoryInfo|FullyQualifiedErrorId)/.test(l))?.replace(/\s+At [A-Z]:\\.*$/i, '') || '';
+const netErr = t => /error connecting to|could not resolve|ENOTFOUND|timed out|unable to connect|check your internet connection/i.test(t || '');
+const errLine = sec => (sec && sec.error ? el('div', { class: sec.dataAt ? 'err stale' : 'err', title: sec.error },
+  netErr(sec.error) ? 'Could not reach the server (network).' : shortErr(sec.error),
+  sec.dataAt ? ` Showing data from ${fmt(sec.dataAt)} (${ago(sec.dataAt)}).` : '') : null);
 const skeleton = n => Array.from({ length: n }, () => el('div', { class: 'skel' }));
 const empty = text => el('div', { class: 'empty' }, text);
 
@@ -98,6 +105,7 @@ function derive() {
     sessionsWaiting: (S.sessions || []).filter(s => s.status === 'permission' || (s.status === 'waiting' && !s.oneShot && Date.now() - Date.parse(s.updatedAt) < 86400_000)),
     schedBad: (S.schedules?.items || []).filter(t => !t.ok),
     reposDirty: (S.repos?.items || []).filter(r => r.dirty || r.error),
+    failedQa: tickets.filter(t => jiraOf(t.ticket)?.status === 'Failed QA'),
   };
 }
 
@@ -106,7 +114,8 @@ function renderNav(d) {
   const red = d.needs.some(n => n.level === 'red');
   const items = [
     ['overview', 'home', 'Overview', needRows(d).length, red ? 'bad' : d.needs.length ? 'warn' : ''],
-    ['tickets', 'ticket', 'Tickets', d.active.length, ''],
+    ['tickets', 'ticket', 'Tickets', d.active.length, d.failedQa.length ? 'bad' : ''],
+    ['projects', 'layers', 'Projects', (S.projects?.items || []).filter(p => p.status === 'active').length || '', ''],
     ['ci', 'ci', 'CI queue', d.queueOpen.length, d.queueWaiting.length ? 'warn' : ''],
     ['prs', 'pr', 'Pull requests', d.toReview.length || d.prsMine.length, d.prsMe.length || d.reviewWait || d.toReview.length ? 'warn' : ''],
     ['sessions', 'pulse', 'Sessions', d.liveSessions.length || '', d.sessionsWaiting.length ? 'bad' : ''],
@@ -121,7 +130,7 @@ function renderNav(d) {
 }
 
 // ---------------------------------------------------------------- views (one screen per nav entry)
-const VIEWS = { overview: '', tickets: 'Tickets', ci: 'CI queue', prs: 'Pull requests', sessions: 'Sessions', schedules: 'Schedules', vms: 'Lab VMs', repos: 'Repositories', settings: 'Settings' };
+const VIEWS = { overview: '', tickets: 'Tickets', projects: 'Projects', ci: 'CI queue', prs: 'Pull requests', sessions: 'Sessions', schedules: 'Schedules', vms: 'Lab VMs', repos: 'Repositories', settings: 'Settings' };
 const view = () => { const v = location.hash.slice(1); return v in VIEWS ? v : 'overview'; };
 function showView() {
   const v = view();
@@ -134,8 +143,8 @@ window.addEventListener('hashchange', showView);
 
 function renderStatus() {
   const r = S.relay || {};
-  const relay = S.relayHost?.enabled ? ['green', S.relayHost.session?.live ? 'Relay tick running' : 'Relay hosted here']
-    : r.alive ? ['green', `Relay alive · ${r.ageMinutes} min`] : ['amber', r.never ? 'Relay not running' : 'Relay stale'];
+  const relay = S.relayHost?.enabled ? ['green', S.relayHost.session?.live ? 'CI handoff: tick running' : 'CI handoff: hosted here']
+    : r.alive ? ['green', `CI handoff: terminal · ${r.ageMinutes} min`] : ['amber', r.never ? 'CI handoff: not running' : 'CI handoff: stale'];
   fill('status',
     el('div', { class: 'row' }, dot(S.stop?.set ? 'red' : 'green'), el('span', {}, S.stop?.set ? 'STOP is set' : 'No STOP')),
     el('div', { class: 'row', title: r.error }, dot(relay[0]), el('span', {}, relay[1])),
@@ -149,6 +158,28 @@ function renderHeader() {
   $('refresh').classList.toggle('spinning', !!S.refreshing?.length);
   $('refresh').dataset.tip = S.refreshing?.length ? `Refreshing ${S.refreshing.join(', ')}…` : 'Refresh all';
 }
+
+// One dot per service the cockpit reads; hover for the detail and the last good check.
+function renderHealth() {
+  const items = S.health?.items || [];
+  fill('health', items.length ? items.map(h => {
+    const cls = h.ok ? 'green' : h.ok === false ? 'red' : 'amber';
+    const tip = [`${h.name}: ${h.ok ? 'OK' : h.ok === false ? 'DOWN' : 'not set up'}`, h.detail, h.ok === false && h.downSince && `down since ${fmt(h.downSince)}`,
+      h.lastOk && !h.ok && `last OK ${fmt(h.lastOk)}`, h.ms != null && `answered in ${h.ms} ms`, `checked ${ago(S.health.at)}`].filter(Boolean).join('\n');
+    return el('span', { class: `hdot ${cls}`, title: tip }, dot(cls), h.name);
+  }) : el('span', { class: 'muted small' }, 'Checking connections…'));
+}
+// Jira status per ticket, when the cockpit can read Jira (scripts\Set-JiraToken.ps1).
+const jiraOf = key => S?.jira?.items?.[key];
+const jiraReady = () => !!S?.jira?.setup;
+const JIRA_CLS = { done: 'green', indeterminate: 'blue', new: '' };
+const jiraPill = key => {
+  const j = jiraOf(key);
+  if (!j?.status) return null;
+  const cls = j.status === 'Failed QA' ? 'red' : JIRA_CLS[j.category] ?? '';
+  return pill(`Jira: ${j.status}`, cls, [j.summary, S.jira?.dataAt ? `Jira could not be read just now; status as of ${fmt(S.jira.dataAt)}` : `read from Jira ${ago(S.jira.at)}`].filter(Boolean).join('\n'));
+};
+const roundOf = key => (jiraOf(key)?.failedQa || 0) + 1;
 
 // ---------------------------------------------------------------- overview metrics (what no other tab shows)
 const DAY = 86_400_000;
@@ -186,36 +217,8 @@ function renderStats(d) {
     metricCard('PRs waiting for your review', S.requests ? String(d.toReview.length) : '…', oldest ? `oldest: ${oldest.pr}, opened ${Math.round((Date.now() - Date.parse(oldest.createdAt)) / DAY)} d ago` : S.requests ? 'none' : 'loading',
       d.toReview.length ? 'amber' : 'green', 'Open PRs that request your review and still need it.'));
 }
-// One row per ticket: what its /ticket-work runs of the last 7 days spent their time on. Plain minutes, no averages.
-function renderRunTime() {
-  const runs = S.metrics?.items?.runs || [];
-  const by = new Map();
-  for (const r of runs) {
-    const t = by.get(r.ticket) || { ticket: r.ticket, runs: 0, work: 0, me: 0, other: 0, top: null, latest: r };
-    t.runs++; t.work += r.execMin; t.me += r.waitMeMin || 0; t.other += Math.max(0, r.waitMin - (r.waitMeMin || 0));
-    if (r.topStage && (!t.top || r.topStageMin > t.top.min)) t.top = { name: r.topStage, min: r.topStageMin };
-    if (r.started > t.latest.started) t.latest = r;
-    by.set(r.ticket, t);
-  }
-  const rows = [...by.values()].sort((a, b) => b.latest.started.localeCompare(a.latest.started));
-  const head = ['Ticket', 'Runs', 'Agent working', 'Waited for you', 'Other waiting', 'Longest stage', 'Last run: stage · result'];
-  const tips = ['', 'Each /ticket-work start, --resume or --dry counts as one run', 'Minutes the agent spent doing stage work',
-    'Minutes a run sat stopped until you decided or answered', 'Minutes waiting on tools, installs, review agents or idle between stages',
-    'The single stage that took longest in one run', 'Stage and result of the most recent run'];
-  fill('run-table', errLine(S.metrics), rows.length ? el('table', { class: 'grid-table' },
-    el('thead', {}, el('tr', {}, head.map((h, i) => el('th', { title: tips[i] || null }, h)))),
-    el('tbody', {}, rows.map(t => el('tr', {},
-      el('td', {}, el('a', { href: '#tickets', 'data-open-ticket': t.ticket }, t.ticket)),
-      el('td', { class: 'num' }, String(t.runs)),
-      el('td', { class: 'num' }, minText(t.work)),
-      el('td', { class: `num${t.me ? ' warn' : ''}` }, t.me ? minText(t.me) : '–'),
-      el('td', { class: 'num' }, t.other ? minText(t.other) : '–'),
-      el('td', {}, t.top ? `${t.top.name} (${minText(t.top.min)})` : '–'),
-      el('td', { class: ['BLOCKED', 'FAIL'].includes(t.latest.lastStatus) ? 'bad' : '' },
-        `${t.latest.last}${t.latest.lastStatus ? ` · ${t.latest.lastStatus}` : ''}${t.latest.mode === 'dry' ? ' (dry run)' : ''}`))))) : empty('No /ticket-work runs in the last 7 days.'));
-}
 
-const AREA_ICON = { STOP: 'stop', CI: 'ci', Ticket: 'ticket', PR: 'pr', Schedule: 'clock', Reader: 'alert' };
+const AREA_ICON = { STOP: 'stop', CI: 'ci', Ticket: 'ticket', PR: 'pr', Schedule: 'clock', Reader: 'alert', Health: 'pulse' };
 // The rows "Needs me" shows: idle tickets fold into one line so they do not crowd out the rest.
 // The count everywhere is the number of rows, so the badge matches what is on screen.
 function needRows(d) {
@@ -264,7 +267,7 @@ function renderLive(d) {
     rows.push(el('a', { href: '#vms', class: 'live-row', 'data-open-vm': r.vm }, dot('blue pulse'),
       el('span', { class: 't' }, el('b', {}, r.vm), ` · ${r.action} for ${r.ticket}`), el('span', { class: 'muted small' }, ago(r.startedAt).replace(' ago', ''))));
   }
-  if (S.relayHost?.session?.live) rows.push(el('div', { class: 'live-row' }, dot('green pulse'), el('span', { class: 't' }, el('b', {}, 'CI relay'), ' · tick running')));
+  if (S.relayHost?.session?.live) rows.push(el('div', { class: 'live-row' }, dot('green pulse'), el('span', { class: 't' }, el('b', {}, 'CI handoff'), ' · tick running (build note, Pending QA)')));
   $('live-count').textContent = String(rows.length);
   $('live-count').className = `pill ${rows.length ? 'green' : ''}`;
   fill('dash-live', rows.length ? rows : empty('Nothing is running.'));
@@ -281,6 +284,9 @@ const closingOf = key => {
   if (s) return { hosted: s, started: s.createdAt };
   return agentOf(key)?.kind === 'close' ? agentOf(key) : null;
 };
+// The idle terminal tab of a ticket session, closed from here (its prompt is idle, so no step is cut off).
+const closeWinBtn = (key, a) => el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'ticket.closeWindow', 'data-ticket': key,
+  'data-confirm': `Close ${key}'s terminal window (PID ${a.pid})?\n\nIts Claude session has sat idle at its prompt since ${fmt(a.idleSince)}; nothing is running. The window closes; the ticket, its worktree, branch, PR, Jira and CI queue entry stay as they are, and Resume opens a new window later.` }, 'Close window');
 const relayRunning = () => !!S.relayHost?.enabled || !!S.relay?.alive || !!S.agents?.relay || justOpened('ci-relay');
 function runLine(t) {
   const a = agentOf(t.ticket), st = t.stage, closing = closingOf(t.ticket);
@@ -293,7 +299,7 @@ function runLine(t) {
   if (closing) return el('div', { class: 'run on' }, el('span', { class: 'dot amber pulse' }),
     el('span', {}, el('b', {}, 'Closing'), ` · /tickets finish in its own window · PID ${closing.pid} · opened ${ago(closing.started)}`));
   if (a?.idle) return el('div', { class: 'run' }, el('span', { class: 'dot' }),
-    el('span', {}, el('b', {}, 'Window open · idle'), ` · nothing running since ${ago(a.idleSince)} · PID ${a.pid}. You may close that terminal tab.`));
+    el('span', {}, el('b', {}, 'Window open · idle'), ` · nothing running since ${ago(a.idleSince)} · PID ${a.pid}`), closeWinBtn(t.ticket, a));
   if (a) return el('div', { class: 'run on' }, el('span', { class: 'dot green pulse' }),
     el('span', {}, el('b', {}, 'Running'), ` · ${stage || 'starting'} · PID ${a.pid} · started ${ago(a.started)}`));
   if (S.agents && !S.agents.error) return el('div', { class: 'run' }, el('span', { class: 'dot' }),
@@ -307,18 +313,36 @@ function ticketCard(t, queue) {
   const qcls = q ? (['FAILED', 'RELEASED'].includes(q.status) ? 'red' : q.actionable ? 'amber' : ['READY', 'DONE'].includes(q.status) ? 'green' : 'blue') : '';
   return el('div', { class: 'card clickable', style: `--accent: var(--${accent})`, 'data-ticket': t.ticket, title: 'Open progress and activity' },
     el('div', { class: 'head' }, el('span', { class: 'key' }, t.ticket), t.line ? pill(t.line.replace(/^Release\//, 'R/'), 'brand') : null,
-      pill(idle ? 'idle' : t.status, t.status === 'active' ? (idle ? 'amber' : 'blue') : '')),
+      pill(idle ? 'idle' : t.status, t.status === 'active' ? (idle ? 'amber' : 'blue') : ''), jiraPill(t.ticket),
+      roundOf(t.ticket) > 1 ? pill(`Round ${roundOf(t.ticket)}`, 'amber', `QA failed ${jiraOf(t.ticket).failedQa} time(s); round ${roundOf(t.ticket)} fixes what QA found.`) : null),
     el('div', { class: 'tags' },
       t.repos.map(r => el('span', { class: 'branch', title: r.path }, el('span', { class: 'r' }, r.name), r.branch || '?')),
       t.vm ? pill(`VM ${t.vm}`, 'amber') : null, q ? pill(`CI ${q.status}`, qcls) : null),
     t.error ? el('div', { class: 'err' }, t.error) : null,
     t.status === 'active' || running ? runLine(t) : null,
+    timeline(t),
     t.audit?.last?.length ? el('div', { class: 'last', title: t.audit.last.join('\n') }, t.audit.last.at(-1)) : null,
     nextStep(t, q, running),
     t.status === 'active' ? lineBuilds(t.ticket) : null,
     el('div', { class: 'foot' },
       el('span', {}, [`Updated ${ago(t.lastActivity || t.audit?.updated || t.updated)}`, t.idleHours != null && `idle ${t.idleHours} h`].filter(Boolean).join(' · ')),
       el('span', { class: 'actions' }, cardActions(t, q, running))));
+}
+// The latest run's stages as one bar: width by minutes, colour by result; folded so the card stays short.
+const STAGE_CLS = { PASS: 'green', DONE: 'green', OK: 'green', OPEN: 'blue', BLOCKED: 'red', FAIL: 'red', SKIP: '', SKIPPED: '' };
+function timeline(t) {
+  const rows = t.stage?.timeline || [];
+  if (!rows.length) return null;
+  const total = rows.reduce((s, r) => s + r.min, 0) || 1;
+  const label = `${t.stage.mode && t.stage.mode !== 'new' ? `${t.stage.mode} run` : 'Latest run'} · ${plural(rows.length, 'stage')} · ${minText(total)}${t.stage.runs > 1 ? ` · run ${t.stage.runs}` : ''}`;
+  const tip = r => [r.name, r.status, `${minText(r.min)}`, r.wait && `waited: ${r.wait}`, r.start && `started ${fmt(r.start)}`].filter(Boolean).join(' · ');
+  const key = `tl:${t.ticket}`;
+  return el('details', { class: 'timeline', 'data-fold': key, open: openFolds.has(key) || null },
+    el('summary', {}, el('span', { class: 'tl-bar' }, rows.map(r => el('span', { class: `tl-seg ${STAGE_CLS[r.status] ?? ''}`, style: `flex-grow: ${Math.max(r.min, total / 60)}`, title: tip(r) }))),
+      el('span', { class: 'muted small' }, label)),
+    el('ol', { class: 'tl-list' }, rows.map(r => el('li', { class: STAGE_CLS[r.status] ?? '' },
+      el('span', { class: 'dot ' + (STAGE_CLS[r.status] ?? '') }), el('span', { class: 'n' }, r.name), el('span', { class: 'st' }, r.status || ''),
+      el('span', { class: 'm' }, r.min ? minText(r.min) : '–'), r.wait ? el('span', { class: 'muted small' }, r.wait) : null))));
 }
 // Package builds on the lines the ticket's PRs merged into (Jenkins statuses on the merge commits).
 const LB_STATE = { SUCCESS: ['green', 'passed'], FAILURE: ['red', 'failed'], ERROR: ['red', 'error'], PENDING: ['blue', 'running'] };
@@ -353,21 +377,52 @@ function nextStep(t, q, running) {
     : null;
   return text ? el('div', { class: `next ${q.status === 'DONE' ? 'done' : ['FAILED', 'RELEASED'].includes(q.status) ? 'bad' : ''}` }, text) : null;
 }
-// After the CI handoff: what is done and what is still open, so "Close" is not read as "finished".
-// The cockpit cannot read Jira, so the QA result is stated as the thing to check, not as a state.
+// After the CI handoff: each step with its state, so "Finish run" is never read as "the ticket is finished".
+// ok = done, wait = someone else's move, me = your move, todo = later. Jira comes from the read-only Jira view.
 const openPrsOf = key => (S.prs?.items?.mine || []).filter(p => p.Ticket === key);
+const prsKnown = () => !!S.prs && (!S.prs.error || !!S.prs.dataAt);
 function doneSteps(t, q) {
-  const prs = openPrsOf(t.ticket);
-  const step = (state, text) => el('li', { class: state }, text);
-  const inst = q.installer?.version ? `installer ${String(q.installer.version).trim()}` : 'the installer';
-  return el('div', { class: 'next steps' }, el('b', {}, 'Next steps'), el('ul', {},
-    step('ok', `Handed to QA: build #${q.package?.number ?? '?'} passed, ${inst} posted, Jira moved to Pending QA.`),
-    S.prs ? (prs.length
-      ? prs.map(p => step(p.WaitingOn === 'me' ? 'me' : 'wait', `${p.PR} is still open: ${p.Needed || p.Next || 'waiting'}${p.WaitingOn === 'me' ? '' : ' (nothing for you to do)'}.`))
-      : step('ok', 'All PRs of this ticket are merged; the line builds below must pass.')) : null,
-    step('wait', `QA tests ${inst}. Check Jira for the result: Failed QA means resume the ticket.`),
-    step('todo', prs.length ? 'Close only after the PRs merge and QA passes. Closing marks the run done; it does not touch the PR or Jira.'
-      : 'Close once QA passes. Closing marks the run done; it does not touch the PR or Jira.')));
+  const j = jiraOf(t.ticket), open = openPrsOf(t.ticket), merged = S.lines?.items?.[t.ticket] || [];
+  const step = (state, ...kids) => el('li', { class: state }, ...kids);
+  const ver = q.installer?.version ? String(q.installer.version).trim() : '';
+  const inst = ver ? `installer ${ver}` : 'the installer';
+  const steps = [];
+  steps.push(step('ok', el('div', {}, `Build #${q.package?.number ?? '?'} passed: ${inst}, built from branch ${q.buildBranch || t.ticket} (the PR head). `,
+      el('b', {}, 'This is the build QA installs'), '; Release gets its own build only after the merge.'),
+    q.installer?.path ? el('div', { class: 'path' }, el('code', { title: q.installer.path }, q.installer.path),
+      el('button', { type: 'button', class: 'ghost sm', 'data-copy': q.installer.path, title: 'Copy the installer path' }, icon('copy'), 'Copy')) : null));
+  if (!prsKnown()) steps.push(step('wait', 'PR status unknown: GitHub could not be read. It shows again once GitHub answers.'));
+  else {
+    const asOf = S.prs.dataAt ? ` (as of ${fmt(S.prs.dataAt)}; GitHub could not be read since)` : '';
+    for (const p of open) steps.push(step(p.WaitingOn === 'me' ? 'me' : 'wait', p.Url ? el('a', { href: p.Url }, p.PR) : p.PR,
+      ` is open: ${p.Needed || p.Next || 'waiting'}${p.WaitingOn === 'me' ? '' : '. Nothing for you to do; it merges by itself once approved.'}${asOf}`));
+    for (const m of merged) {
+      const b = m.builds.find(x => /installers/i.test(x.context)) || m.builds[0];
+      const word = !b ? 'its line build has not started' : b.state === 'SUCCESS' ? `line build #${b.number ?? '?'} passed` : b.state === 'PENDING' ? `line build #${b.number ?? '?'} is running` : `line build #${b.number ?? '?'} ${b.state.toLowerCase()}`;
+      steps.push(step(b?.state === 'SUCCESS' ? 'ok' : b && b.state !== 'PENDING' ? 'me' : 'wait', el('a', { href: m.url }, m.pr), ` merged into ${m.base} ${fmt(m.mergedAt)}; ${word}.`));
+    }
+    if (!open.length && !merged.length) steps.push(step('ok', `No open PR for ${t.ticket}${asOf}.`));
+  }
+  const round = roundOf(t.ticket);
+  if (!jiraReady()) steps.push(step('wait', `QA tests ${inst}. The cockpit cannot read Jira yet: run scripts\\Set-JiraToken.ps1 once, then the QA result shows here.`));
+  else if (!j?.status) steps.push(step('wait', j?.error ? `Jira: ${j.error}.` : 'Reading Jira…'));
+  else if (j.status === 'Failed QA') steps.push(step('me', el('div', {}, el('b', {}, `QA failed${round > 2 ? ` again (${j.failedQa} times)` : ''}. `),
+      j.comment ? `${j.comment.author}, ${fmt(j.comment.at)}: “${j.comment.text}”` : 'Read the QA comment in Jira.'),
+    el('div', { class: 'muted small' }, `Round ${round} reads that comment, takes Repair (Failed QA → In Development) and fixes it on the same branch and PR, then CI and QA run again.`),
+    el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'ticket.launch', 'data-ticket': t.ticket, 'data-resume': '1',
+      'data-confirm': `Start round ${round} of ${t.ticket}?\n\nOpens a new terminal window running:\n\n/ticket-work ${t.ticket} --resume\n\nWith Jira in Failed QA it reads the latest QA comment, moves the ticket to In Development by Repair, fixes the defect on the same branch and PR, re-runs every check and hands CI back to the queue.` }, `Start round ${round}`)));
+  else if (j.category === 'done') steps.push(step('ok', `QA passed: Jira is ${j.status}.`));
+  else steps.push(step('wait', `Jira: ${j.status}. QA tests ${inst}; nothing for you to do until it passes or fails.`));
+  // Finish run only marks the cockpit run done (Stop-Ticket); it is the last step, after merge and QA.
+  // Never "QA passed" without reading Jira: unknown QA keeps the button plain and the reason in its confirmation.
+  const qaDone = j?.category === 'done', blocked = !prsKnown() || open.length > 0 || !qaDone;
+  const why = !prsKnown() ? 'PR status unknown' : open.length ? 'a PR is still open' : !jiraReady() ? 'the QA result is not visible here; check Jira first' : !qaDone ? 'QA has not passed yet' : '';
+  steps.push(step(blocked ? 'todo' : 'me', el('div', {}, el('b', {}, 'Finish the run'), blocked ? ` after the merge and QA pass (${why}).` : ' now: PRs merged and QA passed.',
+    el('span', { class: 'muted small' }, ' It marks the run done and frees its VM lease; the branch, PR and Jira are not touched.')),
+    el('button', { type: 'button', class: `${blocked ? 'ghost' : 'primary'} sm`, 'data-cmd': 'ticket.close', 'data-ticket': t.ticket,
+      disabled: blocked && (jiraReady() || !prsKnown() || open.length > 0) ? '' : null, title: why ? `Not yet: ${why}` : null,
+      'data-confirm': `Finish ${t.ticket}?${why ? `\n\nNote: ${why}.` : ''}\n\nRuns /tickets finish ${t.ticket} here, under Sessions (no terminal window). Its finished session still owns the ticket, so it asks for your yes to take it over; you answer in its reply box. Then it runs Stop-Ticket: the ticket is marked done and its VM lease released. Worktrees, branches, the PR and Jira are not touched.` }, 'Finish run')));
+  return el('div', { class: 'next steps' }, el('b', {}, 'Next steps'), el('ul', {}, steps));
 }
 // My open PRs for the ticket whose next move is mine (pr-status: WaitingOn "me").
 const prsWaitingOnMe = key => (S.prs?.items?.mine || []).filter(p => p.Ticket === key && p.WaitingOn === 'me');
@@ -396,11 +451,11 @@ function cardActions(t, q, running) {
     'data-confirm': `Open a new terminal window running:\n\n/ticket-work ${t.ticket} --resume\n\nIt loads the ticket's notes and audit and continues from the first stage not yet proven, exactly as Start-Ticket.ps1 -Launch does.` }, 'Resume');
   // A reviewer waits on an answer: closing now would drop the session that should reply.
   if (prsWaitingOnMe(t.ticket).length) { resume.className = 'primary sm'; return [resume]; }
-  if (q?.status === 'DONE') return [btn(openPrsOf(t.ticket).length ? 'ghost' : 'primary', { 'data-cmd': 'ticket.close', 'data-ticket': t.ticket,
-    'data-confirm': `Close ${t.ticket}?\n\nRuns /tickets finish ${t.ticket} here, under Sessions (no terminal window). Its finished session still owns the ticket, so it asks for your yes to take it over; you answer in its reply box. Then it runs Stop-Ticket: the ticket is marked done and its VM lease released, and the session ends by itself. Worktrees, branches, the PR and Jira are not touched.` }, 'Close')];
+  // The DONE card carries its own buttons in Next steps (Start round, Finish run).
+  if (q?.status === 'DONE') return null;
   // Never reached CI and idle a day: an abandoned run you may close (the server checks the same).
   if (!q && (t.idleHours ?? 0) >= 24) return [btn('ghost', { 'data-cmd': 'ticket.close', 'data-ticket': t.ticket,
-    'data-confirm': `Close ${t.ticket}? It never reached CI and has been idle ${t.idleHours} h.\n\nRuns /tickets finish ${t.ticket} here, under Sessions. It asks for your yes to take over the old session, then runs Stop-Ticket: the ticket is marked done and any VM it names is freed. Unfinished work stays in its worktree and branch; nothing is pushed, and Jira is not touched.\n\nIf the work should go on, press Resume instead.` }, 'Close'), resume];
+    'data-confirm': `Finish ${t.ticket}? It never reached CI and has been idle ${t.idleHours} h.\n\nRuns /tickets finish ${t.ticket} here, under Sessions. It asks for your yes to take over the old session, then runs Stop-Ticket: the ticket is marked done and any VM it names is freed. Unfinished work stays in its worktree and branch; nothing is pushed, and Jira is not touched.\n\nIf the work should go on, press Resume instead.` }, 'Finish run'), resume];
   if (q && !['DONE', 'FAILED', 'RELEASED'].includes(q.status) && !relayRunning()) return [btn('primary', { 'data-cmd': 'relay.launch',
     'data-confirm': 'Open a new terminal window running /ci-relay?\n\nIt finishes every ticket handed to the CI queue (build note, development result, Pending QA). Only one relay may be live; the cockpit refuses if one is.' }, 'Run /ci-relay'), resume];
   return [resume];
@@ -444,7 +499,7 @@ function looseCard(a) {
     el('div', { class: 'head' }, el('span', { class: 'key' }, a.key), pill(a.dry ? 'dry run' : 'no ticket file', a.dry ? 'blue' : 'amber')),
     el('div', { class: 'run on' }, el('span', { class: `dot ${a.idle ? '' : 'green pulse'}` }),
       el('span', {}, el('b', {}, a.idle ? 'Window open · idle' : 'Running'),
-        a.idle ? ` · nothing running since ${ago(a.idleSince)} · PID ${a.pid}. You may close that terminal tab.` : ` · PID ${a.pid} · started ${ago(a.started)}`)),
+        a.idle ? ` · nothing running since ${ago(a.idleSince)} · PID ${a.pid}` : ` · PID ${a.pid} · started ${ago(a.started)}`), a.idle ? closeWinBtn(a.key, a) : null),
     el('div', { class: 'next' }, what),
     el('div', { class: 'foot' }, el('span', {}, `Findings: TicketLogs\\scratchpad\\${a.key}`)));
 }
@@ -505,22 +560,22 @@ function relayPanel(d) {
   const h = S.relayHost || {}, s = h.session;
   const hostBtn = on => el('button', { type: 'button', class: `${on ? 'primary' : 'ghost'} sm`, 'data-cmd': 'relay.host', 'data-on': on ? '1' : '',
     'data-confirm': on
-      ? 'Host the CI relay in the cockpit?\n\nEvery 10 minutes, while the CI queue has an entry to handle, the cockpit runs "/ci-relay tick" as a session under Sessions (same skill, auto permission mode as the terminal relay). It never runs while STOP is set, while a terminal relay is open, or while another relay\'s heartbeat is fresh.'
-      : 'Stop hosting the relay here? A tick that is running finishes; no new ticks start.' }, on ? 'Host it here' : 'Turn off');
-  if (h.error) return el('div', { class: 'toolbar' }, pill('Relay host unreadable', 'red'), el('span', { class: 'muted small' }, h.error));
+      ? 'Host the CI handoff (/ci-relay) in the cockpit?\n\nEvery 10 minutes, while the CI queue has an entry to handle, the cockpit runs "/ci-relay tick" as a session under Sessions (same skill, auto permission mode as the terminal relay). It never runs while STOP is set, while a terminal relay is open, or while another relay\'s heartbeat is fresh.'
+      : 'Stop hosting the CI handoff here? A tick that is running finishes; no new ticks start.' }, on ? 'Host it here' : 'Turn off');
+  if (h.error) return el('div', { class: 'toolbar' }, pill('CI handoff host unreadable', 'red'), el('span', { class: 'muted small' }, h.error));
   if (h.enabled) return el('div', { class: 'toolbar relay' },
     el('span', { class: `dot ${s?.live ? 'blue pulse' : 'green'}` }),
-    el('span', {}, el('b', {}, s?.live ? 'Relay tick running here' : 'Relay hosted here'),
+    el('span', {}, el('b', {}, s?.live ? 'CI handoff tick running here' : 'CI handoff hosted here'),
       el('span', { class: 'muted small' }, ` · ${[h.lastTick && `last tick ${ago(h.lastTick)}`, !s?.live && h.lastSkip && h.lastSkip !== 'off' && `idle: ${h.lastSkip}`].filter(Boolean).join(' · ') || 'no tick yet'}`)),
     s ? el('button', { type: 'button', class: 'ghost sm', 'data-log': s.id, 'data-goto': 'sessions' }, 'Log') : null,
     s?.live ? null : el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'relay.tick',
       'data-confirm': 'Run "/ci-relay tick" now instead of waiting for the next 10-minute tick?' }, 'Tick now'),
     hostBtn(false));
   if (S.relay?.alive || S.agents?.relay) return el('div', { class: 'toolbar relay' }, el('span', { class: 'dot green' }),
-    el('span', {}, el('b', {}, 'Relay in a terminal window'), el('span', { class: 'muted small' }, S.relay?.ageMinutes != null ? ` · heartbeat ${S.relay.ageMinutes} min ago` : '')));
+    el('span', {}, el('b', {}, 'CI handoff runs in a terminal window'), el('span', { class: 'muted small' }, S.relay?.ageMinutes != null ? ` · heartbeat ${S.relay.ageMinutes} min ago` : '')));
   if (!d.queueOpen.length) return el('div', { class: 'toolbar relay' }, el('span', { class: 'dot' }),
-    el('span', { class: 'muted small' }, 'No relay running; nothing in the queue needs one.'), hostBtn(true));
-  return el('div', { class: 'toolbar relay warn' }, pill(S.relay?.never ? 'Relay not running' : 'Relay stale', 'amber'),
+    el('span', { class: 'muted small' }, 'CI handoff not running; nothing in the queue needs it.'), hostBtn(true));
+  return el('div', { class: 'toolbar relay warn' }, pill(S.relay?.never ? 'CI handoff not running' : 'CI handoff stale', 'amber'),
     el('span', { class: 'muted small' }, `${d.queueOpen.length} open ${d.queueOpen.length === 1 ? 'entry needs' : 'entries need'} /ci-relay to finish`),
     hostBtn(true),
     el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'relay.launch',
@@ -542,7 +597,7 @@ function ciEntry(e) {
         b?.url ? el('a', { href: b.url }, `Build #${b.number ?? '?'}`) : null,
         e.installer?.version ? el('span', { class: 'muted small' }, e.installer.version.trim()) : null,
         pill(released ? 'RELEASED · resume the ticket' : e.actionable ? `${e.status} · waiting` : e.status, cls,
-          released ? 'The relay handed this entry back to the ticket; its own session must resume it.' : '')),
+          released ? 'The CI handoff handed this entry back to the ticket; its own session must resume it.' : '')),
       el('div', { class: 'steps' }, steps.map(([label, st]) => el('div', { class: `step ${st}` }, el('span', { class: 'track' }), label))),
       released && e.reason ? el('div', { class: 'next bad' }, `Why: ${e.reason}`) : null,
       ciTimes(e),
@@ -716,6 +771,7 @@ function renderToReview(showReviewed) {
   };
   const items = sec.items.filter(r => prMatch(r.pr, r.title, r.author, r.authorName, r.base, r.branch));
   const open = items.filter(r => !r.enough && !reviewedAtHead(r));
+  const outdated = open.filter(r => myReview(r.pr) || dismissed(r)), fresh = open.filter(r => !outdated.includes(r));
   const reviewed = items.filter(r => reviewedAtHead(r));
   const done = items.filter(r => r.enough && !reviewedAtHead(r));
   const lastRun = pr => (S.sessions || []).find(s => s.subject === `review:${pr}` && !s.live);
@@ -740,8 +796,11 @@ function renderToReview(showReviewed) {
       el('span', {}, el('span', { class: `dot ${PR_STATE[k][0].replace(' pulse', '')}` }), PR_STATE[k][1]))),
     el('div', { class: 'muted small' }, `Rule: ${need} developer approvals are enough; those PRs need no more review.`,
       S.reviewLock?.held ? ` Running: ${S.reviewLock.count || 1} of 3 (${S.reviewLock.target || 'a scheduled run'}); more requests wait in the queue.` : ' Up to 3 reviews run at once.'),
-    el('div', { class: 'sub-head' }, 'Needs a review', pill(String(open.length), open.length ? 'amber' : '')),
-    open.length ? open.map(row) : empty(prQuery ? 'No match.' : 'Nothing to review.'),
+    // Reviewed before, but the author pushed since (or GitHub dismissed it): your review is on an older commit.
+    outdated.length ? [el('div', { class: 'sub-head', title: 'You reviewed these, then the author pushed new commits. Your verdict stays on GitHub but is on an older commit.' },
+      'Changed since your review', pill(String(outdated.length), 'amber')), outdated.map(row)] : null,
+    el('div', { class: 'sub-head' }, 'Not reviewed by you yet', pill(String(fresh.length), fresh.length ? 'amber' : '')),
+    fresh.length ? fresh.map(row) : empty(prQuery ? 'No match.' : 'Nothing to review.'),
     reviewed.length ? el('div', { class: 'muted small' }, `${reviewed.length} reviewed by me at the current head: see the Reviewed by me tab.`) : null,
     done.length ? el('details', { class: 'fold' }, el('summary', {}, icon('chevron'), `${done.length} with enough approvals`),
       el('div', { class: 'stack' }, done.map(row))) : null,
@@ -1012,7 +1071,9 @@ document.addEventListener('click', async e => {
     : ds.cmd === 'session.permission' ? { id: ds.id, requestId: ds.req, allow: ds.allow === '1', answers: ds.answer ? choices.get(ds.req) : undefined }
     : ds.cmd === 'pr.fix' ? {}
     : ds.cmd === 'ticket.launch' ? { ticket: ds.ticket, resume: ds.resume === '1' }
-    : ['ticket.close', 'ticket.pause', 'ticket.unpause'].includes(ds.cmd) ? { ticket: ds.ticket }
+    : ['ticket.close', 'ticket.pause', 'ticket.unpause', 'ticket.closeWindow'].includes(ds.cmd) ? { ticket: ds.ticket }
+    : ds.cmd === 'project.delete' ? { id: ds.id }
+    : ds.cmd === 'project.milestone' ? { id: ds.id, index: Number(ds.index) }
     : ds.cmd === 'relay.launch' || ds.cmd === 'relay.tick' ? {}
     : ds.cmd === 'relay.host' ? { on: ds.on === '1' }
     : ds.cmd === 'session.send' ? { id: ds.id, text: [ds.text, drafts.get(ds.id)?.trim()].filter(Boolean).join('. ') }
@@ -1029,12 +1090,14 @@ document.addEventListener('click', async e => {
       : ds.cmd === 'review.unqueue' ? `${ds.pr} removed from the queue.`
       : ds.cmd === 'review.cancel' ? `Review cancelled. Review lock ${r?.lock || 'none'}.`
       : ds.cmd === 'ticket.launch' ? `Terminal window opened: ${r.prompt}`
-      : ds.cmd === 'ticket.close' ? `${ds.ticket} is closing under Sessions: press Answer on its card when it asks.`
+      : ds.cmd === 'ticket.close' ? `${ds.ticket} is finishing under Sessions: press Answer on its card when it asks.`
+      : ds.cmd === 'ticket.closeWindow' ? `${ds.ticket}: ${r.closed || 'window'} closed.`
+      : ds.cmd === 'project.delete' ? 'Project deleted.'
       : ds.cmd === 'ticket.pause' ? `${ds.ticket} pauses after the step in hand.`
       : ds.cmd === 'ticket.unpause' ? `${ds.ticket} unpaused.`
       : ds.cmd === 'relay.launch' ? 'Terminal window opened: /ci-relay'
-      : ds.cmd === 'relay.host' ? (r.enabled ? `Relay hosted here${r.step?.ticked ? ': first tick started.' : r.step?.skip ? ` (idle: ${r.step.skip}).` : '.'}` : 'Relay hosting turned off.')
-      : ds.cmd === 'relay.tick' ? 'Relay tick started under Sessions.'
+      : ds.cmd === 'relay.host' ? (r.enabled ? `CI handoff hosted here${r.step?.ticked ? ': first tick started.' : r.step?.skip ? ` (idle: ${r.step.skip}).` : '.'}` : 'CI handoff hosting turned off.')
+      : ds.cmd === 'relay.tick' ? 'CI handoff tick started under Sessions.'
       : ds.cmd === 'session.send' ? 'Sent.' : 'Done.');
     if (ds.cmd === 'session.send') drafts.delete(ds.id);
     // Bridge the gap until the next process scan (15 s) sees the new window.
@@ -1067,7 +1130,7 @@ function renderForms() {
   b.replaceChildren(icon('stop'), stop ? 'Clear STOP' : 'Set STOP');
   b.dataset.cmd = stop ? 'stop.clear' : 'stop.set';
   b.dataset.confirm = stop ? 'Clear bugfix-agent.STOP? Agent work and scheduled jobs may start again.'
-    : 'Set bugfix-agent.STOP? Every ticket agent, the CI relay and the review queue stop at their next check.';
+    : 'Set bugfix-agent.STOP? Every ticket agent, the CI handoff (/ci-relay) and the review queue stop at their next check.';
   b.classList.toggle('danger', !stop);
 }
 
@@ -1120,6 +1183,106 @@ $('session-form').addEventListener('submit', async e => {
     toast('Session started. Its progress is below.');
   } catch (err) { toast(err.message, true); }
 });
+
+// ---------------------------------------------------------------- projects and ideas
+// A project groups tickets, VMs, links (Confluence specs) and milestones until it is over; an idea has no ticket yet.
+const splitLines = s => String(s || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+const csv = s => String(s || '').split(/[,\s]+/).map(x => x.trim()).filter(Boolean);
+function projectForm() {
+  const f = $('project-form'), v = n => f.elements.namedItem(n).value;
+  return {
+    id: v('id') || undefined, name: v('name'), kind: v('kind'), status: v('status'), goal: v('goal'), notes: v('notes'), folder: v('folder'),
+    tickets: csv(v('tickets')), vms: csv(v('vms')), questions: splitLines(v('questions')),
+    links: splitLines(v('links')).map(l => { const i = l.lastIndexOf('|'); return i < 0 ? { label: '', url: l } : { label: l.slice(0, i).trim(), url: l.slice(i + 1).trim() }; }),
+    milestones: splitLines(v('milestones')).map(l => ({ done: /^\[x\]\s*/i.test(l), text: l.replace(/^\[[ x]?\]\s*/i, '') })),
+  };
+}
+function editProject(p) {
+  const f = $('project-form'), set = (n, val) => { f.elements.namedItem(n).value = val ?? ''; };
+  if (f.hidden) toggleForm('project-form', 'project-new', 'New project or idea', 'name');
+  set('id', p?.id); set('name', p?.name); set('kind', p?.kind || 'project'); set('status', p?.status || 'active'); set('goal', p?.goal);
+  set('tickets', (p?.tickets || []).join(', ')); set('vms', (p?.vms || []).join(', ')); set('folder', p?.folder); set('notes', p?.notes);
+  set('links', (p?.links || []).map(l => `${l.label} | ${l.url}`).join('\n'));
+  set('milestones', (p?.milestones || []).map(m => `${m.done ? '[x] ' : ''}${m.text}`).join('\n'));
+  set('questions', (p?.questions || []).join('\n'));
+}
+$('project-new').addEventListener('click', () => { const f = $('project-form'); if (f.hidden) { f.reset(); f.elements.namedItem('id').value = ''; } toggleForm('project-form', 'project-new', 'New project or idea', 'name'); });
+$('project-cancel').addEventListener('click', () => toggleForm('project-form', 'project-new', 'New project or idea', 'name'));
+$('project-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.currentTarget, submit = f.querySelector('[type=submit]');
+  if (submit.disabled) return;
+  try {
+    await busy(submit, () => command('project.save', projectForm(), false));
+    f.reset(); toggleForm('project-form', 'project-new', 'New project or idea', 'name');
+    toast('Project saved.');
+  } catch (err) { toast(err.message, true); }
+});
+document.addEventListener('click', e => {
+  const ed = e.target.closest('[data-project-edit]');
+  if (ed) { const p = (S.projects?.items || []).find(x => x.id === ed.dataset.projectEdit); if (p) { location.hash = 'projects'; editProject(p); } return; }
+  // "Work on it": the New session form, filled with the project's folder and context; you edit and start it.
+  const go = e.target.closest('[data-project-session]');
+  if (go) {
+    const p = (S.projects?.items || []).find(x => x.id === go.dataset.projectSession);
+    if (!p) return;
+    location.hash = 'sessions';
+    const f = $('session-form');
+    if (f.hidden) toggleForm('session-form', 'session-new', 'New session', 'title');
+    if (p.folder) f.elements.namedItem('cwd').value = p.folder;
+    f.elements.namedItem('title').value = `project ${p.name}`.replace(/[^\w .#:-]/g, ' ').slice(0, 80);
+    f.elements.namedItem('prompt').value = [`Project: ${p.name} (${p.kind}, ${p.status}).`, p.goal && `Goal: ${p.goal}`,
+      p.tickets.length && `Tickets: ${p.tickets.join(', ')}.`, p.links.length && `Links: ${p.links.map(l => `${l.label} ${l.url}`).join('; ')}.`,
+      p.milestones.length && `Milestones: ${p.milestones.map(m => `${m.done ? '[done] ' : ''}${m.text}`).join('; ')}.`,
+      p.questions.length && `Open questions: ${p.questions.join('; ')}.`, p.notes && `Notes: ${p.notes}`,
+      p.kind === 'idea' ? 'This is an idea without a ticket: explore and prototype locally only; no commit, push, PR or Jira change.' : '',
+      'Task: '].filter(Boolean).join('\n');
+    f.elements.namedItem('prompt').focus();
+  }
+});
+const ticketChip = key => {
+  const j = jiraOf(key), t = (S.tickets?.items || []).find(x => x.ticket === key), q = (S.queue?.items || []).find(e => e.ticket === key);
+  const cls = j?.status === 'Failed QA' ? 'red' : j?.category === 'done' ? 'green' : j?.category === 'indeterminate' ? 'blue' : '';
+  return el('a', { href: '#tickets', class: `chip ${cls}`, 'data-open-ticket': t ? key : null, title: [j?.summary, q && `CI ${q.status}`, t && `run ${t.status}`].filter(Boolean).join('\n') || key },
+    el('b', {}, key), j?.status ? ` ${j.status}` : '', q && q.status !== 'DONE' ? ` · CI ${q.status}` : '');
+};
+function projectCard(p, compact) {
+  const done = p.milestones.filter(m => m.done).length, total = p.milestones.length;
+  const accent = p.status === 'done' ? 'brand2' : p.status === 'paused' ? 'amber' : p.kind === 'idea' ? 'blue' : 'brand';
+  const bad = p.tickets.filter(k => jiraOf(k)?.status === 'Failed QA');
+  return el('div', { class: `card proj${compact ? ' compact' : ''}`, style: `--accent: var(--${accent})` },
+    el('div', { class: 'head' }, el('span', { class: 'key' }, p.name), pill(p.kind, p.kind === 'idea' ? 'blue' : 'brand'),
+      p.status !== 'active' ? pill(p.status, p.status === 'done' ? 'green' : 'amber') : null, bad.length ? pill(`${bad.length} Failed QA`, 'red') : null),
+    p.goal ? el('div', { class: compact ? 'goal clamp' : 'goal' }, p.goal) : null,
+    total ? el('div', { class: 'progress', title: `${done} of ${total} milestones done` }, el('span', { class: 'cbar' }, el('span', { style: `width: ${Math.round(100 * done / total)}%` })),
+      el('span', { class: 'muted small' }, `${done}/${total} milestones`)) : null,
+    p.tickets.length ? el('div', { class: 'tags' }, p.tickets.map(ticketChip)) : compact ? null : el('div', { class: 'muted small' }, p.kind === 'idea' ? 'No ticket yet: open one in Jira when the idea becomes work, then add it here.' : 'No tickets.'),
+    compact ? null : [
+      p.vms.length ? el('div', { class: 'tags' }, p.vms.map(v => el('a', { href: '#vms', class: 'chip', 'data-open-vm': v }, `VM ${v}`))) : null,
+      p.links.length ? el('div', { class: 'links' }, p.links.map(l => el('a', { href: l.url, class: 'chip' }, icon('link'), l.label))) : null,
+      total ? el('ul', { class: 'milestones' }, p.milestones.map((m, i) => el('li', { class: m.done ? 'ok' : '' },
+        el('button', { type: 'button', class: 'tick', 'data-cmd': 'project.milestone', 'data-id': p.id, 'data-index': String(i), title: m.done ? 'Mark not done' : 'Mark done', 'aria-pressed': String(m.done) }, m.done ? icon('check') : ''),
+        el('span', {}, m.text)))) : null,
+      p.questions.length ? el('div', { class: 'questions' }, el('b', {}, 'Open questions'), el('ul', {}, p.questions.map(q => el('li', {}, q)))) : null,
+      p.notes ? el('details', { class: 'notes' }, el('summary', {}, 'Notes'), el('div', { class: 'pre' }, p.notes)) : null,
+    ],
+    el('div', { class: 'foot' }, el('span', {}, `Updated ${ago(p.updated)}`), el('span', { class: 'actions' },
+      compact ? el('a', { href: '#projects', class: 'small' }, 'Open') : [
+        el('button', { type: 'button', class: 'ghost sm', 'data-project-session': p.id, title: 'Start a Claude session with this project as context' }, 'Work on it'),
+        el('button', { type: 'button', class: 'ghost sm', 'data-project-edit': p.id }, 'Edit'),
+        el('button', { type: 'button', class: 'ghost sm danger', 'data-cmd': 'project.delete', 'data-id': p.id, 'data-confirm': `Delete the project "${p.name}"? Its tickets, VMs and links are not touched.` }, 'Delete')])));
+}
+function renderProjects() {
+  const sec = S.projects || { items: [] };
+  setOptions($('project-folder'), [['', 'None'], ...(S.folders || []).map(f => [f, f])]);
+  $('projects-count').textContent = `${sec.items.filter(p => p.status === 'active').length} active`;
+  fill('projects-list', errLine(sec), sec.items.length ? sec.items.map(p => projectCard(p)) : empty('No projects yet. Add one for longer work (Shift4, RFID, a demo) or for an idea that has no ticket yet.'));
+}
+function renderDashProjects() {
+  const act = (S.projects?.items || []).filter(p => p.status === 'active');
+  $('dash-projects-count').textContent = String(act.length);
+  fill('dash-projects', act.length ? act.map(p => projectCard(p, true)) : empty('No active projects. Add one under Projects.'));
+}
 
 // Message drafts survive re-renders; the focused composer gets its focus back.
 const drafts = new Map();
@@ -1203,7 +1366,7 @@ function notifySessions() {
   for (const e of S.queue?.items || []) {
     if (['FAILED', 'NO_RUN', 'INSTALLER_MISSING'].includes(e.status)) events.push([`ci:${e.ticket}:${e.status}:${e.package?.number ?? e.check?.number ?? ''}`,
       `${e.ticket}: ${e.status === 'FAILED' ? 'build failed' : e.status === 'NO_RUN' ? 'no CI run found' : 'installer missing'}`, (e.prs || []).join(', ')]);
-    else if (e.actionable && !relayRunning()) events.push([`norelay:${e.ticket}:${e.status}`, `${e.ticket}: ${e.status} but no relay runs`, 'Turn on the hosted relay in CI queue.']);
+    else if (e.actionable && !relayRunning()) events.push([`norelay:${e.ticket}:${e.status}`, `${e.ticket}: ${e.status} but no CI handoff runs`, 'Turn on the hosted CI handoff in CI queue.']);
   }
   // PR data arrives after the page loads: what it shows the first time is not news.
   const prsFirst = !!S.prs && !primedPrs; if (S.prs) primedPrs = true;
@@ -1212,7 +1375,7 @@ function notifySessions() {
     if (prsFirst) notified.add(key); else events.push([key, `${p.PR} waits on you`, p.Needed || p.Next || '']);
   }
   if (S.stop?.set) events.push(['stop', 'bugfix-agent.STOP is set', 'All agent work is halted.']);
-  if (S.relayHost?.session?.status === 'failed') events.push([`relayfail:${S.relayHost.session.updatedAt}`, 'Relay tick ended unexpectedly', 'See its log under Sessions.']);
+  if (S.relayHost?.session?.status === 'failed') events.push([`relayfail:${S.relayHost.session.updatedAt}`, 'CI handoff tick ended unexpectedly', 'See its log under Sessions.']);
   for (const [key, title, body] of events) {
     if (notified.has(key)) continue;
     notified.add(key);
@@ -1642,7 +1805,7 @@ function renderSettings() {
   const cockpitRows = [
     ['Port', String(c.port)], ['Time zone', c.timeZone], ['Live sessions at once', String(c.maxLive)],
     ['Approvals that are enough', String(c.reviewApprovalsEnough)], ['Developer team', c.devTeam || 'not set (config.local.json)'],
-    ['Relay stale after', `${c.relayStaleMinutes} min`], ['Ticket idle after', `${c.ticketIdleHours} h`],
+    ['CI handoff stale after', `${c.relayStaleMinutes} min`], ['Ticket idle after', `${c.ticketIdleHours} h`],
     ['Refresh (s)', Object.entries(c.refreshSeconds).map(([k, v]) => `${k} ${v}`).join(' · ')],
     ['Scheduled tasks', c.scheduledTasks.map(t => t.label || t.task).join(' · ')],
     ['Repositories', `${c.repos.length} (${c.repos.filter(r => !r.exists).length} missing)`],
@@ -1678,7 +1841,7 @@ document.addEventListener('click', e => { const b = e.target.closest?.('[data-se
 function render() {
   if (!S) return;
   const d = derive();
-  for (const f of [renderNav, renderStatus, renderHeader, renderStats, renderNeeds, renderLive, renderRunTime, renderTickets, renderCi, renderPrs, renderSessions, renderSchedules, renderVms, renderRepos, renderSettings, renderForms, renderDrawerHead]) {
+  for (const f of [renderNav, renderStatus, renderHeader, renderHealth, renderStats, renderNeeds, renderLive, renderDashProjects, renderTickets, renderProjects, renderCi, renderPrs, renderSessions, renderSchedules, renderVms, renderRepos, renderSettings, renderForms, renderDrawerHead]) {
     try { f(d); } catch (e) { console.error(f.name, e); }
   }
   const needN = needRows(d).length;
@@ -1710,7 +1873,7 @@ async function refresh(what) {
 $('refresh').replaceChildren(icon('refresh'));
 $('refresh').addEventListener('click', async e => {
   e.currentTarget.disabled = true;
-  await Promise.all(['prs', 'requests', 'schedules', 'repos', 'settings', 'agents'].map(refresh));
+  await Promise.all(['prs', 'requests', 'schedules', 'repos', 'settings', 'agents', 'health', 'jira'].map(refresh));
   setTimeout(() => { $('refresh').disabled = false; }, 3000);
 });
 $('prs-refresh').addEventListener('click', () => { refresh('prs'); refresh('requests'); });

@@ -33,7 +33,7 @@ test('queue marks unhandled READY as actionable and flags missing relay', () => 
   assert.equal(relay.alive, false);
   const needs = R.needsMe({ stop: R.readStop(cfg), queue, relay, tickets: R.readTickets(cfg), cfg });
   assert.equal(needs.length, 1);
-  assert.match(needs[0].text, /no CI relay/);
+  assert.match(needs[0].text, /CI handoff \(\/ci-relay\) is not running/);
 });
 
 test('a fresh relay heartbeat silences the relay warning; FAILED stays red', () => {
@@ -126,7 +126,9 @@ test('ticket stage comes from the latest timing run; agents are matched by sessi
   fs.mkdirSync(path.join(cfg.ticketLogs, 'timing'));
   write(path.join(cfg.ticketLogs, 'timing', 'RPI-7.json'), { runs: [{ started: 'a', rows: [{ stage: 'old', status: 'PASS' }] },
     { started: 'b', mode: 'resume', rows: [{ stage: '\u00c2\u00a75 Build', status: 'PASS' }, { stage: '\u00c2\u00a76 Commit', status: 'OPEN', start: 's' }] }] });
-  assert.deepEqual(R.readStage(cfg, 'RPI-7'), { name: '\u00a76 Commit', status: 'OPEN', start: 's', runStarted: 'b', mode: 'resume', done: 1, total: 2 });
+  const { timeline, ...st } = R.readStage(cfg, 'RPI-7')!;
+  assert.deepEqual(st, { name: '\u00a76 Commit', status: 'OPEN', start: 's', runStarted: 'b', mode: 'resume', done: 1, total: 2, runs: 2 });
+  assert.deepEqual(timeline!.map(x => [x.name, x.status, x.min]), [['\u00a75 Build', 'PASS', 0], ['\u00a76 Commit', 'OPEN', 0]]);
   assert.equal(R.readStage(cfg, 'RPI-8'), undefined);
   const a = R.ticketAgents([
     { pid: 1, started: '2026-01-01T00:00:00Z', cmd: 'claude.exe --model x -n RPI-7 "/ticket-work RPI-7 --resume"' },
