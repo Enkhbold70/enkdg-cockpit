@@ -105,7 +105,7 @@ function derive() {
 function renderNav(d) {
   const red = d.needs.some(n => n.level === 'red');
   const items = [
-    ['overview', 'home', 'Overview', d.needs.length, red ? 'bad' : d.needs.length ? 'warn' : ''],
+    ['overview', 'home', 'Overview', needRows(d).length, red ? 'bad' : d.needs.length ? 'warn' : ''],
     ['tickets', 'ticket', 'Tickets', d.active.length, ''],
     ['ci', 'ci', 'CI queue', d.queueOpen.length, d.queueWaiting.length ? 'warn' : ''],
     ['prs', 'pr', 'Pull requests', d.toReview.length || d.prsMine.length, d.prsMe.length || d.reviewWait || d.toReview.length ? 'warn' : ''],
@@ -157,26 +157,31 @@ function stat(ic, label, value, sub, accent, target) {
 function renderStats(d) {
   const red = d.needs.some(n => n.level === 'red');
   fill('stats',
-    stat('ticket', 'Active tickets', d.active.length, `${d.idle.length} idle or closed`, 'brand', 'tickets'),
+    stat('ticket', 'Active tickets', d.active.length, `worked in the last 24 h · ${d.idle.filter(t => t.status === 'active').length} idle, ${d.idle.filter(t => t.status !== 'active').length} closed`, 'brand', 'tickets'),
     stat('ci', 'CI open', d.queueOpen.length, d.queueWaiting.length ? `${d.queueWaiting.length} waiting for relay` : 'nothing waiting', d.queueWaiting.length ? 'amber' : 'blue', 'ci'),
-    stat('pr', 'PRs on me', S.prs ? d.prsMe.length : '…', S.prs ? `${plural(d.prsMine.length, 'open PR')}` : 'loading', d.prsMe.length ? 'amber' : 'green', 'prs'),
+    stat('pr', 'My PRs on me', S.prs ? d.prsMe.length : '…', S.prs ? `of ${plural(d.prsMine.length, 'open PR')} · ${d.toReview.length} to review` : 'loading', d.prsMe.length || d.toReview.length ? 'amber' : 'green', 'prs'),
     stat('server', 'VMs free', `${d.vmsFree.length}/${d.vms.length}`, 'not leased or busy', 'brand2', 'vms'),
     stat('folder', 'Repos changed', S.repos ? d.reposDirty.length : '…', S.repos ? `of ${(S.repos.items || []).length} repositories` : 'loading', d.reposDirty.length ? 'amber' : 'green', 'repos'));
 }
 
 const AREA_ICON = { STOP: 'stop', CI: 'ci', Ticket: 'ticket', PR: 'pr', Schedule: 'clock', Reader: 'alert' };
-function renderNeeds(d) {
-  $('needs-count').textContent = String(d.needs.length);
-  $('needs-count').className = `pill ${d.needs.some(n => n.level === 'red') ? 'red' : d.needs.length ? 'amber' : 'green'}`;
-  if (!d.needs.length) return fill('needs', el('li', { class: 'ok' }, el('span', { class: 'ic' }, icon('check')), 'Nothing needs you right now.'));
-  // Idle tickets fold into one line so they do not crowd out the rest.
+// The rows "Needs me" shows: idle tickets fold into one line so they do not crowd out the rest.
+// The count everywhere is the number of rows, so the badge matches what is on screen.
+function needRows(d) {
   const idle = d.needs.filter(n => n.area === 'Ticket' && /idle/.test(n.text));
   const rest = d.needs.filter(n => !idle.includes(n));
   if (idle.length > 1) {
     rest.push({ level: 'amber', area: 'Ticket', text: `${idle.length} active tickets idle over 24 h: ${idle.map(n => n.ticket).join(', ')}`, url: '#tickets' });
   } else rest.push(...idle);
   const order = { red: 0, amber: 1 };
-  fill('needs', rest.sort((a, b) => order[a.level] - order[b.level]).map(n => el('li', { class: n.level },
+  return rest.sort((a, b) => order[a.level] - order[b.level]);
+}
+function renderNeeds(d) {
+  const rows = needRows(d);
+  $('needs-count').textContent = String(rows.length);
+  $('needs-count').className = `pill ${rows.some(n => n.level === 'red') ? 'red' : rows.length ? 'amber' : 'green'}`;
+  if (!rows.length) return fill('needs', el('li', { class: 'ok' }, el('span', { class: 'ic' }, icon('check')), 'Nothing needs you right now.'));
+  fill('needs', rows.map(n => el('li', { class: n.level },
     el('span', { class: 'ic' }, icon(AREA_ICON[n.area] || 'alert')),
     el('div', { class: 't' }, n.ticket ? el('b', {}, n.ticket) : null, el('span', {}, n.text)),
     pill(n.area), n.session ? el('button', { type: 'button', class: 'primary sm', 'data-log': n.session, 'data-goto': 'sessions' }, 'Reply')
@@ -188,10 +193,12 @@ const minText = m => (m == null ? '?' : m < 60 ? `${m} min` : `${Math.floor(m / 
 /** Where each active ticket stands: one column per phase, a ticket in exactly one. */
 function flowOf(t, q) {
   const a = agentOf(t.ticket);
-  if (q && q.status === 'DONE') return 'qa';
-  if (q && !['FAILED', 'RELEASED'].includes(q.status)) return 'ci';
-  if (t.paused || prsWaitingOnMe(t.ticket).length || t.stage?.status === 'BLOCKED' || (q && ['FAILED', 'RELEASED'].includes(q.status))
+  // Anything waiting on me wins over the CI phase, so it is never hidden in "In CI".
+  if (t.paused || prsWaitingOnMe(t.ticket).length || (q && ['FAILED', 'RELEASED'].includes(q.status))
     || (S.sessions || []).some(s => s.ticket === t.ticket && s.live && ['waiting', 'permission'].includes(s.status))) return 'me';
+  if (q && q.status === 'DONE') return 'qa';
+  if (q) return 'ci';
+  if (t.stage?.status === 'BLOCKED') return 'me';
   if ((a && !a.idle) || closingOf(t.ticket)) return 'work';
   return 'stopped';
 }
@@ -201,12 +208,18 @@ function renderFlow(d) {
   const cols = Object.fromEntries(FLOW.map(([k]) => [k, []]));
   // Idle active tickets count too: they land in Stopped unless something else holds them.
   for (const t of (S.tickets?.items || []).filter(x => x.status === 'active')) cols[flowOf(t, queue.get(t.ticket))].push(t);
-  const why = (t, q) => q ? `CI ${q.status}${q.package?.number ? ` · #${q.package.number}` : ''}` : t.paused ? 'paused'
-    : t.stage ? `${t.stage.name}${t.stage.status === 'OPEN' ? '' : ` · ${t.stage.status}`}` : '';
-  fill('dash-flow', errLine(S.tickets), FLOW.map(([k, label, cls]) => el('div', { class: `flow-col ${cls}` },
+  const idleText = h => (h == null ? '' : h >= 48 ? `idle ${Math.round(h / 24)} d` : `idle ${h} h`);
+  const why = (t, q) => [q ? `CI ${q.status}${q.package?.number ? ` · #${q.package.number}` : ''}` : t.paused ? 'paused'
+    : t.stage ? `${t.stage.name}${t.stage.status === 'OPEN' ? '' : ` · ${t.stage.status}`}` : '', !q && (t.idleHours ?? 0) >= 24 ? idleText(t.idleHours) : '']
+    .filter(Boolean).join(' · ');
+  // Empty phases get a narrow column so the busy ones have room.
+  $('dash-flow').style.gridTemplateColumns = FLOW.map(([k]) => (cols[k].length ? 'minmax(0, 1.4fr)' : 'minmax(0, .7fr)')).join(' ');
+  const EMPTY = { work: 'No run in progress', me: 'Nothing waits on you', ci: 'Nothing building', qa: 'None handed off', stopped: 'None' };
+  fill('dash-flow', errLine(S.tickets), FLOW.map(([k, label, cls]) => el('div', { class: `flow-col ${cls}${cols[k].length ? '' : ' none'}` },
     el('div', { class: 'flow-head' }, el('span', {}, label), pill(String(cols[k].length), cls)),
+    cols[k].length ? null : el('div', { class: 'flow-empty' }, EMPTY[k]),
     cols[k].length ? cols[k].slice(0, 5).map(t => el('a', { href: '#tickets', class: 'flow-item', 'data-open-ticket': t.ticket, title: 'Open progress and activity' },
-      el('b', {}, t.ticket), el('span', { class: 'muted small' }, why(t, queue.get(t.ticket))))) : el('div', { class: 'muted small' }, '—'),
+      el('b', {}, t.ticket), el('span', { class: 'muted small' }, why(t, queue.get(t.ticket))))) : null,
     cols[k].length > 5 ? el('a', { href: '#tickets', class: 'small' }, `+${cols[k].length - 5} more`) : null)));
 }
 function renderLive(d) {
@@ -244,32 +257,38 @@ function renderDashPrs(d) {
     total ? el('div', { class: 'seg', role: 'img', 'aria-label': PR_GROUPS.map(([g, l]) => `${l} ${n[g]}`).join(', ') },
       PR_GROUPS.filter(([g]) => n[g]).map(([g, l, c]) => el('span', { style: `flex:${n[g]};background:var(--${c})`, title: `${l}: ${n[g]}` }))) : null,
     el('div', { class: 'legend' }, PR_GROUPS.map(([g, l, c]) => el('span', {}, el('i', { style: `background:var(--${c})` }), `${l} ${n[g]}`))),
-    el('div', { class: 'dkv' }, el('span', {}, 'Red CI'), pill(String(red), red ? 'red' : 'green')),
-    el('div', { class: 'dkv' }, el('span', {}, 'Review requests for me'), pill(String(d.toReview.length), d.toReview.length ? 'amber' : 'green')),
-    el('div', { class: 'dkv' }, el('span', {}, 'Approvals queued'), pill(String(d.reviewWait), d.reviewWait ? 'amber' : '')));
+    el('a', { class: 'dkv', href: '#prs', 'data-tab': 'mine' }, el('span', {}, 'Red CI on my PRs'), pill(String(red), red ? 'red' : 'green')),
+    el('a', { class: 'dkv', href: '#prs', 'data-tab': 'review' }, el('span', {}, 'Review requests for me'), pill(String(d.toReview.length), d.toReview.length ? 'amber' : 'green')),
+    el('a', { class: 'dkv', href: '#prs', 'data-tab': 'review' }, el('span', {}, 'Approvals queued'), pill(String(d.reviewWait), d.reviewWait ? 'amber' : '')));
 }
 function renderDashVms(d) {
   fill('dash-vms', errLine(S.vms), d.vms.length ? d.vms.map(v => {
     const run = labRunsOf(v.name).find(r => r.status === 'running');
     const [cls, word] = v.busy || run ? ['red', run ? run.action : 'busy'] : v.lease ? ['amber', v.lease.ticket || 'leased']
       : (v.assigned || []).length ? ['blue', `planned ${v.assigned.join(', ')}`] : ['green', 'free'];
-    return el('a', { href: '#vms', class: `vm-tile ${cls}`, 'data-open-vm': v.name, title: `${v.name}: ${word}` },
-      el('b', {}, v.name), el('span', { class: 'small' }, word));
+    const inv = v.inventory || {}, db = [inv.OracleDb && 'Oracle', inv.MySql && 'MySQL'].filter(Boolean).join(' + ');
+    return el('a', { href: '#vms', class: `vm-tile ${cls}`, 'data-open-vm': v.name,
+      title: [`${v.name}: ${word}`, inv.Prism && `Prism ${inv.Prism}`, inv.OracleDb && `Oracle ${inv.OracleDb}`, inv.MySql && `MySQL ${inv.MySql}`, inv.Probed && `probed ${fmt(inv.Probed)}`].filter(Boolean).join('\n') },
+      el('b', {}, v.name), el('span', { class: 'small' }, [db, word].filter(Boolean).join(' · ')));
   }) : empty('No VMs in the inventory.'));
+}
+// Median: one ticket that sat for days would swamp an average.
+function medianOf(entries) {
+  const s = entries.map(e => e.times.totalMin).sort((a, b) => a - b), mid = s.length >> 1;
+  return s.length % 2 ? s[mid] : Math.round((s[mid - 1] + s[mid]) / 2);
 }
 function renderDashCi() {
   const done = (S.queue?.items || []).filter(e => e.times?.totalMin != null).sort((a, b) => Date.parse(b.times.done || b.times.queued) - Date.parse(a.times.done || a.times.queued)).slice(0, 6);
   if (!done.length) return fill('dash-ci', errLine(S.queue), empty('No finished handoffs yet.'));
-  const max = Math.max(...done.map(e => e.times.totalMin || 0), 1);
-  // Median: one ticket that sat for days would swamp an average.
-  const sorted = done.map(e => e.times.totalMin).sort((a, b) => a - b), mid = sorted.length >> 1;
-  const median = sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+  // Scale to the longest ordinary handoff; a bar past 3x the median is cut and marked, its real time stays in the label.
+  const max = Math.max(1, ...done.map(e => e.times.totalMin).filter(m => m <= 3 * medianOf(done)));
+  const median = medianOf(done);
   const parts = [['waitMin', 'Wait', 'muted'], ['buildMin', 'Build', 'blue'], ['handoffMin', 'Handoff', 'brand2']];
   fill('dash-ci', errLine(S.queue),
     el('div', { class: 'big' }, el('b', {}, minText(median)), el('span', { class: 'muted' }, ` median of last ${done.length}`)),
     done.map(e => el('div', { class: 'bar-row', title: parts.map(([k, l]) => `${l}: ${minText(e.times[k])}`).join('\n') },
       el('a', { href: '#ci', 'data-open-ticket': e.ticket }, e.ticket),
-      el('div', { class: 'cbar', style: `width:${Math.max(4, (e.times.totalMin / max) * 100)}%` },
+      el('div', { class: `cbar${e.times.totalMin > max ? ' cut' : ''}`, style: `width:${Math.max(4, Math.min(1, e.times.totalMin / max) * 100)}%` },
         parts.map(([k, , c]) => e.times[k] ? el('span', { style: `flex:${e.times[k]};background:var(--${c})` }) : null)),
       el('span', { class: 'muted small' }, minText(e.times.totalMin)))),
     el('div', { class: 'legend' }, parts.map(([, l, c]) => el('span', {}, el('i', { style: `background:var(--${c})` }), l))));
@@ -1650,7 +1669,8 @@ function render() {
   for (const f of [renderNav, renderStatus, renderHeader, renderStats, renderNeeds, renderDash, renderTickets, renderCi, renderPrs, renderSessions, renderSchedules, renderVms, renderRepos, renderSettings, renderForms, renderDrawerHead]) {
     try { f(d); } catch (e) { console.error(f.name, e); }
   }
-  document.title = d.needs.length ? `(${d.needs.length}) Dev Cockpit` : 'Dev Cockpit';
+  const needN = needRows(d).length;
+  document.title = needN ? `(${needN}) Dev Cockpit` : 'Dev Cockpit';
   applyPending();
   notifySessions();
 }

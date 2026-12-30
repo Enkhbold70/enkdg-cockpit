@@ -223,6 +223,17 @@ export interface TaskView { name: string; label: string; view?: string; status: 
 // 0x80070420 = trigger skipped because the previous run was still going.
 const OK_RESULTS = new Set(['0', '267009', '267011', '-1073741510', '-2147020576']);
 
+/** A failing task in words: "Prism Nightly Build Install: last run failed (exit 1) · 12/29/2026 2:00:00 AM". */
+export function scheduleProblem(t: TaskView): string {
+  const name = t.label || t.name;
+  if (t.status === 'not found') return `${name}: task not found`;
+  if (t.status === 'Disabled') return `${name}: disabled`;
+  const r = t.lastResult;
+  const what = !r ? 'no result yet' : r === '267011' ? 'never ran' : /^\d+$/.test(r) ? `last run failed (exit ${r})`
+    : /^0x/i.test(r) ? `last run failed (${r})` : `last result ${r}`;
+  return `${name}: ${what}${t.lastRun && !/N\/A|never/i.test(t.lastRun) ? ` · ${t.lastRun}` : ''}`;
+}
+
 export async function readSchedules(cfg: Config): Promise<Section<TaskView[]>> {
   const items = await Promise.all(cfg.scheduledTasks.map(async (entry): Promise<TaskView> => {
     const t = typeof entry === 'string' ? { task: entry } : entry;
@@ -492,7 +503,7 @@ export function needsMe(s: {
     }
   }
   for (const t of s.schedules?.items ?? []) {
-    if (!t.ok) out.push({ level: 'amber', area: 'Schedule', text: `${t.name}: ${t.status || 'unknown'}, last result ${t.lastResult || 'n/a'}` });
+    if (!t.ok) out.push({ level: 'amber', area: 'Schedule', url: '#schedules', text: scheduleProblem(t) });
   }
   for (const p of (s.prs?.items?.mine ?? []) as any[]) {
     if (p.WaitingOn === 'me') out.push({ level: 'amber', area: 'PR', ticket: p.Ticket, text: `${p.PR}: ${p.Next ?? p.Action ?? 'my move'}`, url: p.Url });

@@ -183,3 +183,10 @@ test('sessionIdle: idle at the prompt for 5 min counts, busy or fresh does not',
   assert.equal(R.sessionIdle(dir, 4).idle, false);
   assert.equal(R.sessionIdle(undefined, 1).idle, false);
 });
+
+test('a failing scheduled task reads in words', () => {
+  const t = { name: '\\X\\Nightly', label: 'Nightly', status: 'Ready', lastRun: '12/29/2026 2:00:00 AM', lastResult: '1', nextRun: '', ok: false };
+  assert.equal(R.scheduleProblem(t), 'Nightly: last run failed (exit 1) · 12/29/2026 2:00:00 AM');
+  assert.equal(R.scheduleProblem({ ...t, status: 'not found', lastResult: '' }), 'Nightly: task not found');
+  assert.equal(R.scheduleProblem({ ...t, lastResult: '', lastRun: 'N/A' }), 'Nightly: no result yet');
+});
