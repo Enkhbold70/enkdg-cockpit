@@ -1099,6 +1099,8 @@ function renderVms(d) {
       owner ? el('div', { class: 'run on' }, el('span', { class: 'dot amber' }),
         el('span', {}, 'Leased to ', el('a', { href: '#tickets', class: 'key' }, owner), v.lease.since ? ` · since ${fmt(v.lease.since)}` : '')) : null,
       v.busy ? el('div', { class: 'run on' }, el('span', { class: 'dot red pulse' }), el('span', {}, `Lab operation in progress since ${fmt(v.busySince)}`)) : null,
+      ...labRunsOf(v.name).filter(r => r.status === 'running').map(r => el('div', { class: 'run on' }, el('span', { class: 'dot blue pulse' }),
+        el('span', {}, el('b', {}, LAB[r.action]?.[0] || r.action), ` from here for ${r.ticket} · ${mins(r.startedAt)}`))),
       others.length ? el('div', { class: 'last', title: 'The lease file decides who holds the VM; these ticket manifests still name it.' },
         owner ? `Also named in an old manifest (not a lease): ${others.map(k => { const t = (S.tickets?.items || []).find(x => x.ticket === k);
           return t?.lastActivity ? `${k}, idle since ${fmt(t.lastActivity)}` : k; }).join('; ')}` : `Named in manifest: ${others.join(', ')}`) : null,
@@ -1185,7 +1187,14 @@ function renderDrawer() {
 }
 
 // The state stream refreshes the header (running, stage); the body follows its own 5 s fetch.
+let labSig = '';
 function renderDrawerHead() {
+  // The lab tab follows its runs live; redraw only when they change so an open select stays open.
+  if (drawer.key && drawer.kind === 'vm' && drawer.tab === 'lab') {
+    const sig = JSON.stringify(labRunsOf(drawer.key));
+    if (sig !== labSig) { labSig = sig; renderDrawer(); }
+    return;
+  }
   if (!drawer.key || drawer.kind !== 'ticket') return;
   const t = (S.tickets?.items || []).find(x => x.ticket === drawer.key);
   fill('drawer-status', t ? runLine(t) : null, drawer.error ? el('div', { class: 'err' }, drawer.error) : null);
@@ -1237,7 +1246,7 @@ function renderRepoDrawer() {
 // ---------------------------------------------------------------- VM drawer (read-only)
 function openVm(name) {
   Object.assign(drawer, { key: name, kind: 'vm', data: null, error: null });
-  if (!['overview', 'operations', 'checkpoints'].includes(drawer.tab)) drawer.tab = 'overview';
+  if (!['overview', 'lab', 'operations', 'checkpoints'].includes(drawer.tab)) drawer.tab = 'overview';
   $('drawer').hidden = false; document.body.classList.add('drawer-open');
   $('drawer-body').replaceChildren(...[skeleton(4)].flat());
   clearInterval(drawer.timer);
@@ -1253,14 +1262,109 @@ function renderVmDrawer() {
   fill('drawer-title', el('span', { class: 'key' }, drawer.key), pill(state, color), h?.state ? pill(h.state, h.state === 'Running' ? 'green' : '') : null);
   fill('drawer-status', h?.current ? el('div', { class: 'run' }, el('span', { class: 'dot' }), el('span', {}, 'Running from checkpoint ', el('b', {}, h.current))) : null,
     drawer.error ? el('div', { class: 'err' }, drawer.error) : null);
-  const tabs = [['overview', 'Overview', ''], ['operations', 'Lab operations', d?.operations?.length ?? ''], ['checkpoints', 'Checkpoints', h ? h.checkpoints.length : '']];
+  const live = labRunsOf(drawer.key).filter(r => r.status === 'running').length;
+  const tabs = [['overview', 'Overview', ''], ['lab', 'Prepare & run', live ? 'running' : ''], ['operations', 'Lab operations', d?.operations?.length ?? ''], ['checkpoints', 'Checkpoints', h ? h.checkpoints.length : '']];
   fill('drawer-tabs', tabs.map(([id, label, n]) => el('button', { type: 'button', role: 'tab', class: `tab${drawer.tab === id ? ' on' : ''}`, 'data-drawer-tab': id },
     label, n !== '' ? el('span', { class: 'n' }, String(n)) : null)));
   if (!d) return;
   if (drawer.tab === 'overview') fill('drawer-body', vmOverview(d.vm, owner, others));
+  else if (drawer.tab === 'lab') fill('drawer-body', vmLab(d.vm, h));
   else if (drawer.tab === 'operations') fill('drawer-body', vmOps(d.operations));
   else fill('drawer-body', vmCheckpoints(h));
 }
+// ---- Lab runs: the devops scripts, started for the ticket that holds the VM's lease.
+const labRunsOf = vm => (S.labRuns || []).filter(r => r.vm === vm);
+const LAB = {
+  prepare: ['Prepare for test', 'Base (restore or newer install), auto sign-in with the ClientNG debug flag, hosts check, health check'],
+  restore: ['Restore only', 'Restore the snapshot and wait for boot; nothing installed'],
+  autologin: ['Auto sign-in', 'Deploy-Prism -Target AutoLogin: legacy Client and ClientNG sign in by themselves, debug flag on'],
+  test: ['UI test', 'Test-Prism sanity specs (Full runs the whole suite)'],
+  analyze: ['Analyze', 'Read-only database and OS diagnostics'],
+};
+const labForm = {};   // per VM: { snapshot, keep, test, full }, kept across the drawer's re-renders
+const openLabLogs = new Set();
+const labLogs = new Map();
+function vmLab(v, h) {
+  const owner = v.lease?.ticket, t = owner && (S.tickets?.items || []).find(x => x.ticket === owner);
+  const runs = labRunsOf(v.name), live = runs.find(r => r.status === 'running');
+  const f = labForm[v.name] ||= { keep: false, test: '', full: false };
+  const out = [];
+  const usable = owner && t?.status === 'active' && String(t.vm || '').toLowerCase() === v.name;
+  if (!owner) out.push(el('div', { class: 'next' }, 'Not leased. Lab actions run only for the ticket that holds the VM: start that ticket with this VM first (Run a ticket, VM field).'));
+  else if (!usable) out.push(el('div', { class: 'next bad' }, `${owner} holds the lease, but its ticket file is ${t ? `${t.status}${t.vm ? ` and names ${t.vm}` : ' and names no VM'}` : 'missing'}. Lab actions need both to match.`));
+  else {
+    const line = (t.line || '').replace(/\//g, '-');
+    const snaps = (h?.checkpoints || []).filter(c => c.name.startsWith(`${line} - `)).map(c => c.name);
+    if (!f.snapshot || !snaps.includes(f.snapshot)) f.snapshot = snaps[0] || '';
+    const field = (label, ctl, hint) => el('label', { class: 'lab-field' }, el('span', { class: 'muted small' }, label), ctl, hint ? el('span', { class: 'muted small' }, hint) : null);
+    const select = (key, opts, attrs = {}) => el('select', { 'data-lab-field': key, ...attrs },
+      opts.map(([val, text]) => el('option', { value: val, ...(f[key] === val ? { selected: '' } : {}) }, text)));
+    const check = (key, text) => el('label', { class: 'lab-check' }, el('input', { type: 'checkbox', 'data-lab-field': key, ...(f[key] ? { checked: '' } : {}) }), ` ${text}`);
+    const btn = (action, cls = 'ghost') => el('button', { type: 'button', class: `${cls} sm`, 'data-lab': action, 'data-vm': v.name, 'data-ticket': owner,
+      title: LAB[action][1], ...(live ? { disabled: '' } : {}) }, LAB[action][0]);
+    out.push(el('div', { class: 'muted small' }, 'For ', ticketLink(owner), ` · line ${t.line || '?'} · each click shows the exact script line before it runs.`),
+      el('div', { class: 'lab-form' },
+        field('Base snapshot', snaps.length ? select('snapshot', snaps.map(s => [s, s]), f.keep ? { disabled: '' } : {})
+          : el('span', { class: 'muted' }, h?.error ? h.error : h ? `No ${line} checkpoint on this VM.` : 'Reading checkpoints…'),
+          'Prepare restores it, or installs the newest NAS build over it when that is newer.'),
+        check('keep', 'Keep the current base (no restore, no install)'),
+        field('UI test', select('test', [['', 'none'], ['ClientNG', 'ClientNG'], ['Client', 'Client (legacy)']])),
+        check('full', 'Full suite (UI test button only)')),
+      el('div', { class: 'actions lab-actions' }, btn('prepare', 'primary'), btn('restore'), btn('autologin'), btn('test'), btn('analyze')),
+      live ? el('div', { class: 'muted small' }, `${LAB[live.action][0]} is running; one lab run per VM.`) : null);
+  }
+  out.push(el('h4', {}, 'Runs from here'), runs.length ? el('div', { class: 'list' }, runs.slice(0, 10).map(labRunRow)) : empty('None yet.'));
+  return out;
+}
+const LAB_STATE = { running: ['blue pulse', 'running'], ok: ['green', 'ok'], failed: ['red', 'failed'], stopped: ['amber', 'stopped'], lost: ['amber', 'lost (cockpit restarted)'] };
+function labRunRow(r) {
+  const [cls, word] = LAB_STATE[r.status] || ['', r.status];
+  const open = openLabLogs.has(r.id);
+  return el('div', { class: 'item lab-run' }, el('span', { class: `dot ${cls}` }),
+    el('div', { class: 'main-col' },
+      el('div', { class: 'title' }, el('b', {}, LAB[r.action]?.[0] || r.action), ' ', ticketLink(r.ticket), ' ', pill(word, cls.split(' ')[0])),
+      el('div', { class: 'sub mono' }, `${r.script} ${r.args.join(' ')}`),
+      el('div', { class: 'sub' }, [fmt(r.startedAt), r.endedAt ? `took ${mins(r.startedAt, r.endedAt)}` : `running ${mins(r.startedAt)}`, r.exit != null && `exit ${r.exit}`].filter(Boolean).join(' · ')),
+      open ? el('pre', { class: 'log' }, labLogs.get(r.id) ?? 'Loading…') : null),
+    el('div', { class: 'side-col' },
+      el('button', { type: 'button', class: 'ghost sm', 'data-lab-log': r.id }, open ? 'Hide log' : 'Log'),
+      r.status === 'running' ? el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'lab.stop', 'data-id': r.id,
+        'data-confirm': `Stop ${LAB[r.action]?.[0] || r.action} on ${r.vm}?\n\nKills the script and its children. A restore or install stopped halfway leaves the VM in between: restore its snapshot again before testing.` }, 'Stop') : null));
+}
+async function pollLabLogs() {
+  for (const id of openLabLogs) {
+    try { const r = await fetch(`/api/labruns/${id}/log`, { cache: 'no-store' }); const j = await r.json(); labLogs.set(id, r.ok ? j.text : j.error); }
+    catch (e) { labLogs.set(id, e.message); }
+  }
+  if (openLabLogs.size && drawer.kind === 'vm' && drawer.tab === 'lab') renderDrawer();
+}
+setInterval(() => { if (openLabLogs.size) pollLabLogs(); }, 3000);
+document.addEventListener('change', e => {
+  const k = e.target.dataset?.labField;
+  if (!k || !drawer.key) return;
+  const f = labForm[drawer.key] ||= {};
+  f[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+  renderDrawer();
+});
+document.addEventListener('click', async e => {
+  const lg = e.target.closest('[data-lab-log]');
+  if (lg) { const id = lg.dataset.labLog; openLabLogs.has(id) ? openLabLogs.delete(id) : (openLabLogs.add(id), pollLabLogs()); return renderDrawer(); }
+  const b = e.target.closest('[data-lab]');
+  if (!b || b.disabled) return;
+  const f = labForm[b.dataset.vm] || {};
+  const action = b.dataset.lab;
+  const params = { action, vm: b.dataset.vm, ticket: b.dataset.ticket, keep: !!f.keep, test: action === 'analyze' ? undefined : f.test || undefined,
+    full: action === 'test' && !!f.full, snapshot: f.snapshot || undefined };
+  if (action === 'test' && !params.test) return toast('Pick ClientNG or Client under UI test first.', true);
+  try {
+    const plan = await busy(b, () => command('lab.plan', params, false));
+    const line = `${plan.script} ${plan.args.map(a => /\s/.test(a) ? `"${a}"` : a).join(' ')}`;
+    if (!window.confirm(`Run on ${params.vm} for ${params.ticket}?\n\n${line}\n\n${LAB[action][1]}. It runs in the background here; follow it under Runs from here.`)) return;
+    const r = await busy(b, () => command('lab.run', params, true));
+    openLabLogs.add(r.id); pollLabLogs();
+    toast(`${LAB[action][0]} started on ${params.vm}.`);
+  } catch (err) { toast(err.message, true); }
+});
 // Inventory bitness is "x64", "x86" or a number.
 const bits = b => !b ? '' : /^\d+$/.test(String(b)) ? `${b}-bit` : String(b);
 function vmOverview(v, owner, others) {

@@ -2,7 +2,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { type Config, ROOT, readJson } from './core.ts';
-import { readRelay, readStop, type ReviewRequest } from './readers.ts';
+import { readRelay, readStop, readVms, type ReviewRequest } from './readers.ts';
+import { LAB_ACTIONS, labCommand, lineFolder, type LabAction, type LabParams, type LabRunner } from './labruns.ts';
 import type { SessionHost, SessionKind } from './sessions.ts';
 import { readRelayHost, relayStep, writeRelayHost } from './relayhost.ts';
 
@@ -17,6 +18,43 @@ export interface Ctx {
   agents?: () => Record<string, { pid: number; kind?: string; idle?: boolean }>;
   /** The /ci-relay window's process, if one runs. */
   relay?: () => { pid: number } | undefined;
+  /** Lab runs started from the VM drawer, and the VM's checkpoint names from the Hyper-V host. */
+  labs?: LabRunner;
+  checkpoints?: (vm: string) => Promise<string[]>;
+}
+
+const SNAPSHOT = /^[\w .()+-]{1,120}$/;
+/**
+ * The checks every lab script makes, done first so a click fails with a reason instead of a script exit:
+ * no STOP, the ticket is active and names the VM, holds its lease, and nothing else runs on the VM.
+ * A restore or install also needs the lab guard file and a snapshot of the ticket's own line (rules\devops.md).
+ */
+async function labPlan(ctx: Ctx, p: Params) {
+  notStopped(ctx);
+  if (!ctx.labs) throw new Error('Lab runs are not available.');
+  const action = str(p, 'action', /^\w+$/) as LabAction;
+  if (!LAB_ACTIONS.includes(action)) throw new Error(`Unknown lab action ${action}.`);
+  const vm = str(p, 'vm', VM).toLowerCase(), ticket = ticketKey(p);
+  const m = readJsonFile(path.join(ctx.cfg.stateDir, 'tickets', `${ticket}.json`));
+  if (!m || m.status !== 'active') throw new Error(`${ticket} is not an active ticket.`);
+  if (String(m.vm ?? '').toLowerCase() !== vm) throw new Error(`${ticket} does not name ${vm} as its VM.`);
+  const leases = readJsonFile(path.join(ctx.cfg.stateDir, 'vm-leases.json')) ?? {};
+  const lease = Object.entries(leases).find(([k]) => k.toLowerCase() === vm)?.[1] as any;
+  if (lease?.ticket !== ticket) throw new Error(`${vm} is ${lease ? `leased to ${lease.ticket}` : 'not leased'}; ${ticket} must hold its lease. No forced takeover.`);
+  if (readVms(ctx.cfg).items.find(v => v.name === vm)?.busy) throw new Error(`A lab operation is already running on ${vm}.`);
+  if (ctx.labs.liveOn(vm)) throw new Error(`A lab run is already going on ${vm}.`);
+  const keep = p.keep === true;
+  const lp: LabParams = { vm, ticket, keep, test: optStr(p, 'test', /^(ClientNG|Client)$/), full: p.full === true };
+  if (action === 'restore' || (action === 'prepare' && !keep)) {
+    if (!fs.existsSync(path.join(ctx.cfg.stateDir, 'lab-guard-qualified.json'))) throw new Error('lab-guard-qualified.json is missing: no restore or install.');
+    lp.line = lineFolder(m.line);
+    if (!lp.line) throw new Error(`${ticket} has no line to take a snapshot from.`);
+    lp.snapshot = str(p, 'snapshot', SNAPSHOT);
+    if (!lp.snapshot.startsWith(`${lp.line} - `)) throw new Error(`Only a ${lp.line} snapshot may be restored for ${ticket}.`);
+    const names = ctx.checkpoints ? await ctx.checkpoints(vm) : [];
+    if (!names.includes(lp.snapshot)) throw new Error(`${vm} has no checkpoint named "${lp.snapshot}".`);
+  }
+  return { action, lp, command: labCommand(action, lp) };
 }
 type Params = Record<string, unknown>;
 interface Command { confirm: boolean; run: (ctx: Ctx, p: Params) => unknown }
@@ -279,6 +317,28 @@ export const COMMANDS: Record<string, Command> = {
   'ticket.unpause': {
     confirm: false,
     run(ctx, p) { const ticket = ticketKey(p); const f = pauseFile(ctx.cfg, ticket); if (fs.existsSync(f)) fs.unlinkSync(f); return { ticket, paused: false }; },
+  },
+  // Lab actions from the VM drawer: the click is the explicit per-VM, per-ticket yes the DevOps rule asks for.
+  // The exact command a lab click would run, for its confirmation; changes nothing.
+  'lab.plan': {
+    confirm: false,
+    async run(ctx, p) { const { command } = await labPlan(ctx, p); return command; },
+  },
+  'lab.run': {
+    confirm: true,
+    async run(ctx, p) {
+      const { action, lp } = await labPlan(ctx, p);
+      const r = ctx.labs!.start(action, lp);
+      return { id: r.id, vm: r.vm, script: r.script, args: r.args };
+    },
+  },
+  'lab.stop': {
+    confirm: true,
+    run(ctx, p) {
+      if (!ctx.labs) throw new Error('Lab runs are not available.');
+      const r = ctx.labs.stop(str(p, 'id', /^[a-f0-9-]{36}$/));
+      return { id: r.id, vm: r.vm };
+    },
   },
   'stop.set': {
     confirm: true,

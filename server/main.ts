@@ -13,6 +13,7 @@ import { vmHostInfo, vmOperations } from './vmdetail.ts';
 import { repoDetail } from './repodetail.ts';
 import { drainReviews, endClosedTickets, folders, readPending, reviewLock, runCommand } from './commands.ts';
 import { hostedRelay, readRelayHost, relayStep } from './relayhost.ts';
+import { LabRunner } from './labruns.ts';
 
 const cfg = loadConfig();
 const DATA = path.join(ROOT, 'data');
@@ -54,6 +55,9 @@ const script = (file: string, args: string[]) =>
 
 const host = new SessionHost({ dataDir: DATA, claudeExe: claudeExe(cfg), baseEnv, maxLive: cfg.maxLive });
 host.on('change', () => publish());
+const labs = new LabRunner({ dataDir: DATA, devopsDir: path.join(cfg.toolsDir, 'devops'), baseEnv, cwd: cfg.devRoot });
+labs.on('change', () => publish());
+const checkpoints = async (vm: string) => (await vmHostInfo(cfg, vm, true)).checkpoints.map(c => c.name);
 const PORT = Number(process.env.ENKDG_PORT ?? cfg.port);
 const HOSTS = [`127.0.0.1:${PORT}`, `localhost:${PORT}`];
 const WEB = path.join(ROOT, 'web');
@@ -103,6 +107,7 @@ async function refreshAsync(key: AsyncKey) {
 let lastSent = '';
 function snapshot() {
   try { refreshFiles(); } catch (e: any) { state.fileError = e.message; }
+  state.labRuns = labs.view();
   state.sessions = host.sessions.map(s => ({ ...s, env: undefined, live: host.isLive(s) }));
   try {
     const rh = readRelayHost(DATA), s = hostedRelay({ cfg, host, dataDir: DATA }, rh);
@@ -157,7 +162,7 @@ const server = http.createServer(async (req, res) => {
       try { b = JSON.parse(body); } catch { return json(res, 400, { error: 'bad JSON' }); }
       try {
         const r = await runCommand({ cfg, host, dataDir: DATA, requests: () => state.requests?.items ?? [], script,
-          agents: () => (state.agents as any)?.items ?? {}, relay: () => (state.agents as any)?.relay },
+          agents: () => (state.agents as any)?.items ?? {}, relay: () => (state.agents as any)?.relay, labs, checkpoints },
           String(b.id ?? ''), b.params ?? {}, b.confirmed === true);
         publish();
         return json(res, 200, r);
@@ -182,6 +187,10 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { vm, operations: vmOperations(cfg, name),
           host: await vmHostInfo(cfg, name, url.searchParams.get('fresh') === '1') });
       } catch (e: any) { return json(res, 400, { error: e.message }); }
+    }
+    const labMatch = /^\/api\/labruns\/([a-f0-9-]{36})\/log$/.exec(url.pathname);
+    if (labMatch) {
+      try { return json(res, 200, { text: labs.tail(labMatch[1]) }); } catch (e: any) { return json(res, 404, { error: e.message }); }
     }
     const logMatch = /^\/api\/sessions\/([\w-]{36})\/log$/.exec(url.pathname);
     if (logMatch) {

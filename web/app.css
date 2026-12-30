@@ -422,3 +422,12 @@ mark { background: color-mix(in srgb, var(--amber) 30%, transparent); color: inh
 #settings .panel-head { gap: 10px; }
 #settings .panel-head .search { margin: 0 0 0 auto; }
 .kv-grid .kv { grid-template-columns: 1fr; } .kv-grid .kv > span:last-child { overflow-wrap: anywhere; }
+
+/* VM drawer: Prepare & run */
+.lab-form { display: grid; gap: 10px; margin: 10px 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.lab-field { display: grid; gap: 4px; }
+.lab-field select { max-width: 100%; }
+.lab-check { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.lab-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.lab-run .sub.mono { font-size: 12px; word-break: break-all; }
+.lab-run pre.log { max-height: 320px; overflow: auto; margin-top: 6px; }
