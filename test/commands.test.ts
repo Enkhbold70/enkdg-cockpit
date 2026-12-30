@@ -44,6 +44,15 @@ test('review.run refuses a PR with enough approvals, a bad name, no confirmation
   assert.equal(started.length, 0);
 });
 
+test('review.followup starts /review-queue follow-up for the PR and needs confirmation', async () => {
+  const { c, started } = ctx([{ pr: 'rp-x#5', enough: false, devApprovals: 1 }]);
+  await assert.rejects(runCommand(c, 'review.followup', { pr: 'rp-x#5' }, false), /confirmation/);
+  await assert.rejects(runCommand(c, 'review.followup', { pr: 'rp-x#5 x' }, true), /not valid/);
+  assert.deepEqual(await runCommand(c, 'review.followup', { pr: 'rp-x#5' }, true), { session: 'S1' });
+  assert.equal(started[0].prompt, '/review-queue follow-up rp-x#5');
+  assert.equal(started[0].oneShot, true);
+});
+
 test('review.cancel stops the session and removes only the PR lock it created', async () => {
   const { c, root } = ctx();
   const created = new Date(Date.now() - 60_000).toISOString();

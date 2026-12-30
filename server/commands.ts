@@ -244,6 +244,18 @@ export const COMMANDS: Record<string, Command> = {
       return { session: startReview(ctx, pr) };
     },
   },
+  // The author answered a review of mine on the same head: /review-queue follow-up checks the answers and
+  // queues an approval for my OK or posts a Comment-only reply (SKILL.md §3a).
+  'review.followup': {
+    confirm: true,
+    run(ctx, p) {
+      notStopped(ctx);
+      const pr = str(p, 'pr', /^[\w.-]{1,100}#\d{1,6}$/);
+      if (prBusy(ctx, pr)) throw new Error(`${pr} is already being reviewed.`);
+      if (reviewBusy(ctx)) throw new Error(`${MAX_REVIEWS} review runs are in progress; follow up when one finishes.`);
+      return { session: startReview(ctx, pr, 'follow-up ') };
+    },
+  },
   'review.unqueue': {
     confirm: false,
     run(ctx, p) { const pr = str(p, 'pr', /^[\w.-]{1,100}#\d{1,6}$/); writePending(ctx.dataDir, readPending(ctx.dataDir).filter(x => x !== pr)); },
@@ -425,11 +437,11 @@ export function readPending(dataDir: string): string[] {
 }
 function writePending(dataDir: string, list: string[]) { fs.writeFileSync(pendingFile(dataDir), JSON.stringify(list)); }
 
-function startReview(ctx: Ctx, pr: string): string {
+function startReview(ctx: Ctx, pr: string, mode = ''): string {
   const m = model(ctx, 'review');
   return ctx.host.start({
     kind: 'review', title: `review ${pr}`, subject: `review:${pr}`, cwd: ctx.cfg.devRoot, model: m.model, effort: m.effort,
-    prompt: `/review-queue ${pr}`, oneShot: true, permissionMode: m.permissionMode,
+    prompt: `/review-queue ${mode}${pr}`, oneShot: true, permissionMode: m.permissionMode,
   }).id;
 }
 
