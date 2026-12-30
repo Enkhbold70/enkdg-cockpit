@@ -187,7 +187,8 @@ export const COMMANDS: Record<string, Command> = {
       const pr = str(p, 'pr', /^[\w.-]{1,100}#\d{1,6}$/);
       const req = ctx.requests?.().find(r => r.pr === pr);
       if (req?.enough) throw new Error(`${pr} already has ${req.devApprovals} developer approvals; no review needed.`);
-      // The skill runs one review at a time; a run started while the lock is held only reads the lock and stops.
+      if (prBusy(ctx, pr)) throw new Error(`${pr} is already being reviewed.`);
+      // Up to MAX_REVIEWS run at once, one per PR; past that the PR waits in the cockpit queue.
       if (reviewBusy(ctx)) {
         const q = readPending(ctx.dataDir);
         if (!q.includes(pr)) writePending(ctx.dataDir, [...q, pr]);
@@ -207,12 +208,11 @@ export const COMMANDS: Record<string, Command> = {
       const s = ctx.host.get(str(p, 'id'));
       if (s.kind !== 'review' || !s.subject) throw new Error('Not a review session.');
       if (ctx.host.isLive(s)) ctx.host.stop(s.id, 'Cancelled by you');
-      const pr = s.subject.replace(/^review:/, '');
-      const lock = path.join(ctx.cfg.ticketLogs, 'scratchpad', 'review-queue', 'run.lock');
+      const pr = s.subject.replace(/^(review|approve):/, '');
+      const lock = prLockFile(ctx.cfg, pr);
       if (!fs.existsSync(lock)) return { lock: 'none' };
-      const text = fs.readFileSync(lock, 'utf8');
-      const ours = new RegExp(`target=${pr.replace(/[.#-]/g, '\\$&')}(\\s|$)`).test(text) && fs.statSync(lock).mtimeMs >= Date.parse(s.createdAt) - 1000;
-      if (!ours) return { lock: 'kept (held by another run)' };
+      // Only the lock this run created: one written before it started belongs to another run.
+      if (fs.statSync(lock).mtimeMs < Date.parse(s.createdAt) - 1000) return { lock: 'kept (held by another run)' };
       fs.unlinkSync(lock);
       return { lock: 'removed' };
     },
@@ -226,7 +226,8 @@ export const COMMANDS: Record<string, Command> = {
       const pr = str(p, 'pr', /^[\w.-]{1,100}#\d{1,6}$/);
       const st = readJsonFile(path.join(ctx.cfg.ticketLogs, 'scratchpad', 'review-queue', 'state.json'));
       if (!st?.approvals?.[pr]) throw new Error(`${pr} has no queued approval.`);
-      if (reviewBusy(ctx)) throw new Error('A review run is in progress; approve when it finishes.');
+      if (prBusy(ctx, pr)) throw new Error(`A review run has ${pr}; approve when it finishes.`);
+      if (reviewBusy(ctx)) throw new Error(`${MAX_REVIEWS} review runs are in progress; approve when one finishes.`);
       const m = model(ctx, 'review');
       const s = ctx.host.start({ kind: 'review', title: `approve ${pr}`, subject: `approve:${pr}`, cwd: ctx.cfg.devRoot,
         model: m.model, effort: m.effort, prompt: `/review-queue approve ${pr}`, oneShot: true, permissionMode: m.permissionMode });
@@ -275,15 +276,37 @@ export const COMMANDS: Record<string, Command> = {
 // ---------------------------------------------------------------- review queue (one /review-queue run at a time)
 const LOCK_FRESH_MS = 3 * 3_600_000; // the skill treats a younger lock as a live run
 
-export function reviewLock(cfg: Config): { held: boolean; target?: string; since?: string } {
-  const lock = path.join(cfg.ticketLogs, 'scratchpad', 'review-queue', 'run.lock');
-  if (!fs.existsSync(lock)) return { held: false };
-  const st = fs.statSync(lock);
-  if (Date.now() - st.mtimeMs > LOCK_FRESH_MS) return { held: false };
-  const target = /target=(\S+)/.exec(fs.readFileSync(lock, 'utf8'))?.[1];
-  return { held: true, target, since: st.mtime.toISOString() };
+export const MAX_REVIEWS = 3;
+const queueDir = (cfg: Config) => path.join(cfg.ticketLogs, 'scratchpad', 'review-queue');
+export const prLockFile = (cfg: Config, pr: string) => path.join(queueDir(cfg), 'locks', `${pr.replace('#', '-')}.lock`);
+
+/** Review runs holding a fresh lock: one per PR under locks\, plus the legacy run.lock of a sweep. */
+export function reviewLocks(cfg: Config): { pr?: string; since: string }[] {
+  const out: { pr?: string; since: string }[] = [];
+  const fresh = (f: string) => { const st = fs.statSync(f); return Date.now() - st.mtimeMs <= LOCK_FRESH_MS ? st.mtime.toISOString() : null; };
+  const dir = path.join(queueDir(cfg), 'locks');
+  if (fs.existsSync(dir)) for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.lock'))) {
+    const since = fresh(path.join(dir, f));
+    if (since) out.push({ pr: f.replace(/\.lock$/, '').replace(/-(\d+)$/, '#$1'), since });
+  }
+  const legacy = path.join(queueDir(cfg), 'run.lock');
+  if (fs.existsSync(legacy)) { const since = fresh(legacy); if (since) out.push({ since }); }
+  return out;
 }
-const reviewBusy = (ctx: Ctx) => reviewLock(ctx.cfg).held || ctx.host.sessions.some(s => s.kind === 'review' && ctx.host.isLive(s));
+/** Kept for the UI: whether any review run holds a lock, and which PRs. */
+export function reviewLock(cfg: Config): { held: boolean; target?: string; since?: string; count: number } {
+  const l = reviewLocks(cfg);
+  return { held: l.length > 0, target: l.map(x => x.pr ?? 'a sweep').join(', ') || undefined, since: l[0]?.since, count: l.length };
+}
+/** Reviews in flight: live review sessions here plus locks held by runs elsewhere (the scheduler). */
+function reviewSlotsUsed(ctx: Ctx): number {
+  const live = ctx.host.sessions.filter(s => s.kind === 'review' && ctx.host.isLive(s)).map(s => s.subject?.replace(/^(review|approve):/, ''));
+  const elsewhere = reviewLocks(ctx.cfg).filter(l => !l.pr || !live.includes(l.pr));
+  return live.length + elsewhere.length;
+}
+const prBusy = (ctx: Ctx, pr: string) =>
+  reviewLocks(ctx.cfg).some(l => l.pr === pr) || ctx.host.sessions.some(s => s.kind === 'review' && ctx.host.isLive(s) && s.subject?.endsWith(`:${pr}`));
+const reviewBusy = (ctx: Ctx, pr?: string) => (pr ? prBusy(ctx, pr) : false) || reviewSlotsUsed(ctx) >= MAX_REVIEWS;
 
 const pendingFile = (dataDir: string) => path.join(dataDir, 'review-pending.json');
 export function readPending(dataDir: string): string[] {
@@ -316,8 +339,10 @@ export function endClosedTickets(ctx: Ctx): string[] {
 export function drainReviews(ctx: Ctx): string | null {
   const q = readPending(ctx.dataDir);
   if (!q.length || readStop(ctx.cfg).set || reviewBusy(ctx)) return null;
-  const [pr, ...rest] = q;
-  writePending(ctx.dataDir, rest);
+  // The first queued PR nobody is reviewing yet; one that another run holds stays queued.
+  const pr = q.find(x => !prBusy(ctx, x));
+  if (!pr) return null;
+  writePending(ctx.dataDir, q.filter(x => x !== pr));
   const req = ctx.requests?.().find(r => r.pr === pr);
   if (req?.enough) return drainReviews(ctx);
   const id = startReview(ctx, pr);

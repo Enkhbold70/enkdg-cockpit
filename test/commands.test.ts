@@ -43,40 +43,43 @@ test('review.run refuses a PR with enough approvals, a bad name, no confirmation
   assert.equal(started.length, 0);
 });
 
-test('review.cancel stops the session and removes only its own review lock', async () => {
+test('review.cancel stops the session and removes only the PR lock it created', async () => {
   const { c, root } = ctx();
   const created = new Date(Date.now() - 60_000).toISOString();
   const sessions: any = { R1: { id: 'R1', kind: 'review', subject: 'review:rp-x#5', createdAt: created } };
   const stopped: string[] = [];
   c.host = { get: (id: string) => sessions[id], isLive: () => true, stop: (id: string) => stopped.push(id) } as any;
-  const dir = path.join(root, 'scratchpad', 'review-queue');
+  const dir = path.join(root, 'scratchpad', 'review-queue', 'locks');
   fs.mkdirSync(dir, { recursive: true });
-  const lock = path.join(dir, 'run.lock');
-  fs.writeFileSync(lock, 'start=x pid=1 target=rp-x#50\n');
+  const lock = path.join(dir, 'rp-x-5.lock');
+  fs.writeFileSync(lock, 'target=rp-x#5\n');
+  const old = new Date(Date.now() - 10 * 60_000);
+  fs.utimesSync(lock, old, old);
   assert.deepEqual(await runCommand(c, 'review.cancel', { id: 'R1' }, true), { lock: 'kept (held by another run)' });
   assert.ok(fs.existsSync(lock));
-  fs.writeFileSync(lock, 'start=x pid=1 target=rp-x#5\n');
+  fs.writeFileSync(lock, 'target=rp-x#5\n');
   assert.deepEqual(await runCommand(c, 'review.cancel', { id: 'R1' }, true), { lock: 'removed' });
   assert.ok(!fs.existsSync(lock));
   assert.deepEqual(stopped, ['R1', 'R1']);
 });
 
-test('review.run queues while the review lock is held, and the drain starts it once the lock is gone', async () => {
-  const { c, started, root } = ctx([{ pr: 'rp-x#9', enough: false, devApprovals: 0 }]);
-  const dir = path.join(root, 'scratchpad', 'review-queue');
+test('reviews run three at once, one per PR; the rest queue and drain as slots free', async () => {
+  const reqs = ['rp-x#1', 'rp-x#2', 'rp-x#3', 'rp-x#9'].map(pr => ({ pr, enough: false, devApprovals: 0 }));
+  const { c, started, root } = ctx(reqs);
+  const dir = path.join(root, 'scratchpad', 'review-queue', 'locks');
   fs.mkdirSync(dir, { recursive: true });
-  const lock = path.join(dir, 'run.lock');
-  fs.writeFileSync(lock, 'start=x pid=1 target=rp-x#1\n');
-  assert.deepEqual(await runCommand(c, 'review.run', { pr: 'rp-x#9' }, true), { queued: true, position: 1 });
+  for (const n of [1, 2, 3]) fs.writeFileSync(path.join(dir, `rp-x-${n}.lock`), `target=rp-x#${n}\n`);
+  await assert.rejects(runCommand(c, 'review.run', { pr: 'rp-x#2' }, true), /already being reviewed/);
   assert.deepEqual(await runCommand(c, 'review.run', { pr: 'rp-x#9' }, true), { queued: true, position: 1 });
   assert.deepEqual(readPending(root), ['rp-x#9']);
   assert.equal(drainReviews(c), null);
-  fs.unlinkSync(lock);
+  fs.unlinkSync(path.join(dir, 'rp-x-1.lock'));
   assert.equal(drainReviews(c), 'rp-x#9');
   assert.equal(started[0].prompt, '/review-queue rp-x#9');
   assert.deepEqual(readPending(root), []);
+  fs.unlinkSync(path.join(dir, 'rp-x-2.lock'));
+  assert.deepEqual(await runCommand(c, 'review.run', { pr: 'rp-x#1' }, true), { session: 'S1' });
 });
-
 test('ticket prompts are built exactly as a terminal types them', () => {
   assert.equal(ticketPrompt({ ticket: '1234' }).prompt, '/ticket-work RPI-1234');
   assert.equal(ticketPrompt({ ticket: 'rpi-12', line: 'Release/2.5.6', repos: ['client', 'client-ng'], vm: 'enk12ora', waitCi: true }).prompt,

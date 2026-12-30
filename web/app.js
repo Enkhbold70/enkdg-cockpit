@@ -578,7 +578,7 @@ function renderToReview(showReviewed) {
     el('div', { class: 'muted small legend' }, ['todo', 'reviewing', 'changes', 'comment', 'approved', 'failed'].map(k =>
       el('span', {}, el('span', { class: `dot ${PR_STATE[k][0].replace(' pulse', '')}` }), PR_STATE[k][1]))),
     el('div', { class: 'muted small' }, `Rule: ${need} developer approvals are enough; those PRs need no more review.`,
-      S.reviewLock?.held ? ` Review lock: ${S.reviewLock.target || 'a scheduled run'} since ${fmt(S.reviewLock.since)}; new requests wait in the queue.` : ''),
+      S.reviewLock?.held ? ` Running: ${S.reviewLock.count || 1} of 3 (${S.reviewLock.target || 'a scheduled run'}); more requests wait in the queue.` : ' Up to 3 reviews run at once.'),
     el('div', { class: 'sub-head' }, 'Needs a review', pill(String(open.length), open.length ? 'amber' : '')),
     open.length ? open.map(row) : empty(prQuery ? 'No match.' : 'Nothing to review.'),
     reviewed.length ? el('div', { class: 'muted small' }, `${reviewed.length} reviewed by me at the current head: see the Reviewed by me tab.`) : null,
@@ -1016,7 +1016,7 @@ function composer(s) {
 
 // Desktop notification when a session needs you (only after the page has been allowed to notify).
 const notified = new Set();
-let primed = false; // states already present when the page loads are not announced
+let primed = false, primedPrs = false; // states already present when the page loads are not announced
 function notifySessions() {
   for (const s of S.sessions || []) {
     const key = `${s.id}:${s.status}:${s.pending?.requestId || ''}`;
@@ -1025,6 +1025,26 @@ function notifySessions() {
     if (primed && 'Notification' in window && Notification.permission === 'granted') {
       new Notification(`Dev Cockpit · ${s.title}`, { body: s.status === 'permission' ? `Needs permission: ${s.pending?.tool}` : s.message || s.status, tag: s.id });
     }
+  }
+  // Events outside sessions (SPEC §13): red build, CI work with no relay, a PR turning to me, STOP set.
+  const events = [];
+  for (const e of S.queue?.items || []) {
+    if (['FAILED', 'NO_RUN', 'INSTALLER_MISSING'].includes(e.status)) events.push([`ci:${e.ticket}:${e.status}:${e.package?.number ?? e.check?.number ?? ''}`,
+      `${e.ticket}: ${e.status === 'FAILED' ? 'build failed' : e.status === 'NO_RUN' ? 'no CI run found' : 'installer missing'}`, (e.prs || []).join(', ')]);
+    else if (e.actionable && !relayRunning()) events.push([`norelay:${e.ticket}:${e.status}`, `${e.ticket}: ${e.status} but no relay runs`, 'Turn on the hosted relay in CI queue.']);
+  }
+  // PR data arrives after the page loads: what it shows the first time is not news.
+  const prsFirst = !!S.prs && !primedPrs; if (S.prs) primedPrs = true;
+  for (const p of S.prs?.items?.mine || []) if (p.WaitingOn === 'me') {
+    const key = `pr:${p.PR}:${p.Action}`;
+    if (prsFirst) notified.add(key); else events.push([key, `${p.PR} waits on you`, p.Needed || p.Next || '']);
+  }
+  if (S.stop?.set) events.push(['stop', 'bugfix-agent.STOP is set', 'All agent work is halted.']);
+  if (S.relayHost?.session?.status === 'failed') events.push([`relayfail:${S.relayHost.session.updatedAt}`, 'Relay tick ended unexpectedly', 'See its log under Sessions.']);
+  for (const [key, title, body] of events) {
+    if (notified.has(key)) continue;
+    notified.add(key);
+    if (primed && 'Notification' in window && Notification.permission === 'granted') new Notification(`Dev Cockpit · ${title}`, { body, tag: key });
   }
   primed = true;
 }
