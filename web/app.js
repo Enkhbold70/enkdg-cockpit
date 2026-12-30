@@ -419,9 +419,32 @@ const reviewedAtHead = r => { const m = myReview(r.pr); return !!m && !!r.head &
 const dismissed = r => r.myLast?.state === 'DISMISSED' && !reviewedAtHead(r);
 const reviewing = pr => (S.sessions || []).find(s => s.live && s.subject === `review:${pr}`);
 
+// Compact row parts: short login, ticket key, repo, age, and small chips instead of long " · " lines.
+const who = login => { const s = String(login || '').replace(/_[a-z0-9-]+$/i, ''); return /^[0-9a-f]{16,}$/i.test(s) ? `${s.slice(0, 7)}…` : s; };
+const ticketIn = t => (/\bRPI-\d+\b/i.exec(t || '') || [])[0]?.toUpperCase();
+const repoOf = pr => String(pr).split('#')[0].replace(/^rp-(dev-)?/, '');
+const days = iso => (iso ? Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 86_400_000)) : null);
+const chip = (text, cls = '', title) => el('span', { class: `chip ${cls}`, title }, text);
+const meta = (...k) => el('div', { class: 'meta' }, k.flat().filter(x => x != null && x !== false && x !== ''));
+const prTitle = (pr, url, title) => {
+  const t = ticketIn(title), text = String(title || '').replace(/^RPI-\d+\s*[-:]?\s*/i, '');
+  return el('div', { class: 'title', title: title || '' }, url ? el('a', { href: url }, pr) : pr, ' ',
+    t ? chip(t, 'ticket') : null, ' ', text && text !== t ? text : '');
+};
+// Repo filter chips above each PR list.
+let prRepo = '';
+function repoBar(prs) {
+  const repos = [...new Set(prs.map(repoOf))].sort();
+  if (repos.length < 2) return null;
+  const b = (id, label, n) => el('button', { type: 'button', class: `chip filter${prRepo === id ? ' on' : ''}`, 'data-repo-filter': id }, label, n != null ? el('span', { class: 'n' }, String(n)) : null);
+  return el('div', { class: 'repo-bar' }, b('', 'All repos'), repos.map(r => b(r, r, prs.filter(p => repoOf(p) === r).length)));
+}
+document.addEventListener('click', e => { const f = e.target.closest?.('[data-repo-filter]'); if (f) { prRepo = f.dataset.repoFilter; render(); } });
+
 // Free-text filter over the PR tabs; every word must match the number, title or author.
 let prQuery = '';
 const prMatch = (...fields) => {
+  if (prRepo && repoOf(fields[0]) !== prRepo) return false;
   if (!prQuery) return true;
   const hay = fields.filter(Boolean).join(' ').toLowerCase();
   return prQuery.split(/\s+/).every(w => hay.includes(w));
@@ -494,14 +517,17 @@ function renderToReview(showReviewed) {
     else side = el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'review.run', 'data-pr': r.pr,
       'data-confirm': `Review ${r.pr} now with /review-queue? It posts Request changes or Comment on GitHub by itself; an approval is only queued for your OK.` },
       (mine && !atHead) || dismissed(r) ? 'Review again' : 'Review now');
+    const age = days(r.createdAt);
     return el('div', { class: 'item', title: stateLabel }, el('span', { class: `dot ${dotCls}`, title: stateLabel, 'aria-label': stateLabel }),
       el('div', { class: 'main-col' },
-        el('div', { class: 'title', title: r.title }, el('a', { href: r.url }, r.pr), ' ', r.title.replace(/^RPI-\d+:\s*/i, '')),
-        el('div', { class: 'sub' }, [r.author, opened(r.createdAt), `updated ${ago(r.updatedAt)}`, `${r.devApprovals}/${need} dev approvals`, approvals,
-          r.changesBy.length && `changes requested by ${r.changesBy.join(', ')}`,
-          r.commentedBy?.length && `commented by ${r.commentedBy.join(', ')} (not an approval)`,
-          dismissed(r) ? `my review of ${fmt(r.myLast.at)} was dismissed when new commits were pushed`
-            : mine && (atHead ? `my review: ${vLabel}` : `my ${vLabel} was on an older commit`)].filter(Boolean).join(' · ')),
+        prTitle(r.pr, r.url, r.title),
+        meta(chip(who(r.author), 'who', r.author),
+          chip(`${r.devApprovals}/${need} approvals`, r.enough ? 'green' : r.devApprovals ? 'blue' : '', approvals),
+          r.changesBy.length ? chip(`changes: ${r.changesBy.map(who).join(', ')}`, 'red', `Changes requested by ${r.changesBy.join(', ')}`) : null,
+          r.commentedBy?.length ? chip(`${plural(r.commentedBy.length, 'comment')}`, '', `Commented by ${r.commentedBy.join(', ')} (not an approval)`) : null,
+          dismissed(r) ? chip('my review dismissed', 'amber', `My review of ${fmt(r.myLast.at)} was dismissed when new commits were pushed`)
+            : mine && !atHead ? chip(`my ${vLabel} · older commit`, 'amber') : null,
+          el('span', { class: `muted small${age >= 14 ? ' old' : ''}`, title: opened(r.createdAt) }, `opened ${age} d ago · updated ${ago(r.updatedAt)}`)),
         busy ? progress(busy) : null),
       el('div', { class: 'side-col' }, mine && atHead ? pill(vLabel, vCls) : null, side));
   };
@@ -514,17 +540,19 @@ function renderToReview(showReviewed) {
     const m = myReview(r.pr), [label, cls] = VERDICT[m.verdict] || [m.verdict, ''], run = lastRun(r.pr);
     return el('div', { class: 'item' }, el('span', { class: `dot ${PR_STATE[prState(r)][0]}` }),
       el('div', { class: 'main-col' },
-        el('div', { class: 'title', title: r.title }, el('a', { href: r.url }, r.pr), ' ', r.title.replace(/^RPI-\d+:\s*/i, '')),
-        el('div', { class: 'sub' }, [r.author, opened(r.createdAt), `head ${r.head.slice(0, 8)}`, m.at ? `reviewed ${ago(m.at)}` : run && `reviewed ${ago(run.updatedAt)}`,
-          run?.costUsd && `$${run.costUsd.toFixed(2)}`, `${r.devApprovals}/${need} dev approvals`].filter(Boolean).join(' · '))),
+        prTitle(r.pr, r.url, r.title),
+        meta(chip(who(r.author), 'who', r.author), chip(`${r.devApprovals}/${need} approvals`, r.enough ? 'green' : r.devApprovals ? 'blue' : ''),
+          el('span', { class: 'muted small' }, [`head ${r.head.slice(0, 8)}`, m.at ? `reviewed ${ago(m.at)}` : run && `reviewed ${ago(run.updatedAt)}`,
+            run?.costUsd && `$${run.costUsd.toFixed(2)}`].filter(Boolean).join(' · ')))),
       el('div', { class: 'side-col' }, m.url ? el('a', { href: m.url, class: 'small' }, 'open') : null,
         run ? el('button', { type: 'button', class: 'ghost sm', 'data-log': run.id, 'data-goto': 'sessions' }, 'Log') : null, pill(label, cls)));
   };
-  if (showReviewed) return fill('prs-list', errLine(sec),
+  const bar = repoBar(sec.items.map(r => r.pr));
+  if (showReviewed) return fill('prs-list', errLine(sec), bar,
     el('div', { class: 'muted small' }, 'PRs I reviewed at their current head commit. A new push moves a PR back to To review.'),
     reviewed.length ? reviewed.map(finishedRow) : empty(prQuery ? 'No match.' : 'No finished reviews on the current heads.'),
     el('div', { class: 'muted small' }, `As of ${ago(sec.at)}`));
-  fill('prs-list', errLine(sec),
+  fill('prs-list', errLine(sec), bar,
     el('div', { class: 'muted small legend' }, ['todo', 'reviewing', 'changes', 'comment', 'approved', 'failed'].map(k =>
       el('span', {}, el('span', { class: `dot ${PR_STATE[k][0].replace(' pulse', '')}` }), PR_STATE[k][1]))),
     el('div', { class: 'muted small' }, `Rule: ${need} developer approvals are enough; those PRs need no more review.`,
@@ -546,21 +574,31 @@ function renderMine() {
   const onMe = (sec.items?.mine || []).filter(p => p.WaitingOn === 'me');
   const fixing = (S.sessions || []).find(s => s.kind === 'pr-fix' && s.live);
   if (onMe.length || fixing) kids.push(el('div', { class: 'toolbar' },
-    el('span', {}, el('b', {}, plural(onMe.length, 'PR')), ' wait on you: ', onMe.map(p => p.PR).join(', ')),
+    el('span', {}, el('b', {}, plural(onMe.length, 'PR')), onMe.length === 1 ? ' waits on you: ' : ' wait on you: ', onMe.map(p => p.PR).join(', ')),
     fixing ? el('a', { href: '#sessions', 'data-log': fixing.id, 'data-goto': 'sessions' },
       pill(fixing.status === 'permission' ? 'pr-status fix · asks you' : fixing.status === 'waiting' ? 'pr-status fix · waiting for you' : 'pr-status fix · working', fixing.status === 'working' ? 'blue' : 'amber'))
       : el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'pr.fix',
         'data-confirm': 'Run /pr-status fix under Sessions?\n\nIt takes your PRs whose next move is yours, one at a time: reads the reviewer notes, checks each against the code, prepares fixes or reply drafts locally, and asks you before every commit, push, PR comment or ready-for-review. You answer in the cockpit.' }, 'Work them (/pr-status fix)')));
-  if (!list.length) kids.push(empty('No open pull requests.'));
+  kids.push(repoBar((sec.items?.mine || []).map(p => p.PR)));
+  if (!list.length) kids.push(empty(prQuery || prRepo ? 'No match.' : 'No open pull requests.'));
+  // Grouped by whose move it is, mine first; each row says what is needed in one line.
+  const GROUP = { YOU: ['Waiting on me', 'amber'], WAITING: ['Waiting on others', 'blue'], BLOCKED: ['Blocked', 'red'], READY: ['Ready to merge', 'green'] };
+  const groupOf = p => p.Group || (p.WaitingOn === 'me' ? 'YOU' : 'WAITING');
   const row = p => {
-    const ci = p.CI ? pill(p.CI, p.CI === 'green' ? 'green' : p.CI === 'red' ? 'red' : '') : null;
-    return el('div', { class: 'item' }, dot(p.WaitingOn === 'me' ? 'amber' : 'green'),
+    const [, cls] = GROUP[groupOf(p)] || ['', ''];
+    return el('div', { class: 'item' }, dot(cls),
       el('div', { class: 'main-col' },
-        el('div', { class: 'title', title: p.Title || '' }, p.Url ? el('a', { href: p.Url }, p.PR) : p.PR, ' ', p.Title ? p.Title.replace(/^RPI-\d+:\s*/, '') : ''),
-        el('div', { class: 'sub' }, [opened(S.requests?.opened?.[p.PR]), p.Base, p.Next || p.Action, p.IdleDays != null && `idle ${p.IdleDays} d`].filter(Boolean).join(' · '))),
-      el('div', { class: 'side-col' }, ci));
+        prTitle(p.PR, p.Url, p.Title),
+        el('div', { class: `need ${groupOf(p) === 'YOU' ? 'me' : ''}`, title: p.Detail || '' }, p.Needed || p.Next || p.Action || ''),
+        meta(p.Base ? chip(p.Base) : null,
+          p.CI ? chip(`CI ${p.CI}`, p.CI === 'green' ? 'green' : p.CI === 'red' ? 'red' : 'blue') : null,
+          p.Approvals ? chip(`approved: ${String(p.Approvals).split(/[,;]\s*/).map(who).join(', ')}`, 'green', p.Approvals) : null,
+          p.IdleDays != null ? el('span', { class: `muted small${p.IdleDays >= 7 ? ' old' : ''}` }, `idle ${p.IdleDays} d`) : null)));
   };
-  kids.push(list.map(row));
+  for (const g of Object.keys(GROUP)) {
+    const rows = list.filter(p => groupOf(p) === g);
+    if (rows.length) kids.push(el('div', { class: 'sub-head' }, GROUP[g][0], pill(String(rows.length), GROUP[g][1])), rows.map(row));
+  }
   kids.push(el('div', { class: 'muted small' }, `As of ${ago(sec.at)}`));
   fill('prs-list', kids);
 }

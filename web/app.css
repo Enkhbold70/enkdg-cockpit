@@ -367,3 +367,23 @@ table.kvt th { width: 140px; text-align: left; color: var(--muted); font-weight:
 .lines .lb { display: inline-flex; align-items: center; gap: 4px; }
 #drawer-body .lines { display: grid; gap: 6px; }
 .item.clickable { cursor: pointer; } .item.clickable:hover { background: var(--panel2); }
+
+/* PR rows: chips instead of long dot-separated lines */
+.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border-radius: 6px; font-size: 11.5px; line-height: 18px;
+  background: var(--line); color: var(--muted); white-space: nowrap; }
+.chip.green { background: var(--green-soft); color: var(--green); }
+.chip.red { background: var(--red-soft); color: var(--red); }
+.chip.amber { background: var(--amber-soft); color: var(--amber); }
+.chip.blue { background: var(--blue-soft); color: var(--blue); }
+.chip.ticket { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
+.chip.who { font-weight: 500; }
+.item .title .chip { vertical-align: 1px; }
+.need { font-size: 12.5px; }
+.need.me { color: var(--amber); font-weight: 600; }
+.muted.old { color: var(--amber); }
+.repo-bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 4px; }
+.chip.filter { cursor: pointer; border: 1px solid transparent; font-size: 12px; line-height: 22px; padding: 0 9px; }
+.chip.filter:hover { border-color: var(--line); background: var(--panel2); }
+.chip.filter.on { background: var(--brand-soft); color: var(--brand); border-color: var(--brand); }
+.chip.filter .n { opacity: .7; }
