@@ -446,15 +446,18 @@ export interface ReviewRequest {
   authorAt?: string;
   /** False for an open PR I am neither requested on nor reviewed (the All open tab). */
   involved?: boolean;
+  /** My team (cfg.devTeam) was asked to review; GitHub drops that request once any member reviews. */
+  viaTeam?: string;
 }
 
-const REQUESTS_QUERY = `query($q: String!, $n: Int = 50) { viewer { login }
-  search(query: $q, type: ISSUE, first: $n) { nodes { ... on PullRequest {
+const REQUESTS_QUERY = `query($q: String!, $after: String) { viewer { login }
+  search(query: $q, type: ISSUE, first: 40, after: $after) { pageInfo { hasNextPage endCursor } nodes { ... on PullRequest {
     number title url isDraft headRefOid headRefName baseRefName additions deletions changedFiles mergeable createdAt updatedAt
     author { login ... on User { name } } repository { name owner { login } }
     commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
     latestOpinionatedReviews(first: 50) { nodes { state author { login } } }
     comments(last: 30) { nodes { createdAt author { login } } }
+    timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], first: 20) { nodes { ... on ReviewRequestedEvent { requestedReviewer { ... on Team { slug } } } } }
     reviews(last: 100) { nodes { state submittedAt author { login } commit { oid } } } } } } }`;
 
 let teamCache: { at: number; members: Set<string> } | null = null;
@@ -475,18 +478,32 @@ async function developers(cfg: Config): Promise<Set<string> | null> {
   return teamCache.members;
 }
 
+// One big page of PRs with their reviews and timelines makes GitHub answer 502; read 40 at a time, at most 4 pages.
+async function allPages(cfg: Config, q: string) {
+  const nodes: any[] = [];
+  let after: string | undefined, viewer: unknown;
+  for (let i = 0; i < 4; i++) {
+    const r = await gh(cfg, ['api', 'graphql', '-f', `query=${REQUESTS_QUERY}`, '-f', `q=${q}`, ...(after ? ['-f', `after=${after}`] : [])]);
+    viewer ??= r.data?.viewer;
+    nodes.push(...(r.data?.search?.nodes ?? []));
+    const p = r.data?.search?.pageInfo;
+    if (!p?.hasNextPage) break;
+    after = p.endCursor;
+  }
+  return { data: { viewer, search: { nodes } } };
+}
+
 export async function readReviewRequests(cfg: Config): Promise<Section<ReviewRequest[]> & { opened?: Record<string, string>; allError?: string }> {
-  const org = cfg.reviewOrg ?? cfg.devTeam?.split('/')[0];
+  const org = cfg.reviewOrg ?? cfg.devTeam?.split('/')[0], team = cfg.devTeam?.split('/')[1]?.toLowerCase();
   try {
     // GitHub drops my review request once I review, so open PRs I reviewed are read too.
     const [res, reviewedRes, mineRes, devs, allRes] = await Promise.all([
-      gh(cfg, ['api', 'graphql', '-f', `query=${REQUESTS_QUERY}`, '-f', 'q=is:pr is:open review-requested:@me archived:false']),
-      gh(cfg, ['api', 'graphql', '-f', `query=${REQUESTS_QUERY}`, '-f', 'q=is:pr is:open reviewed-by:@me -author:@me archived:false']),
+      allPages(cfg, 'is:pr is:open review-requested:@me archived:false'),
+      allPages(cfg, 'is:pr is:open reviewed-by:@me -author:@me archived:false'),
       gh(cfg, ['api', 'graphql', '-f', `query=${REQUESTS_QUERY}`, '-f', 'q=is:pr is:open author:@me archived:false']),
       developers(cfg),
       // Every other open PR in the org, so one I am not requested on can still be found (All open tab).
-      org ? gh(cfg, ['api', 'graphql', '-f', `query=${REQUESTS_QUERY}`, '-F', 'n=100', '-f', `q=is:pr is:open draft:false org:${org} -author:@me archived:false`])
-        .catch((e: Error) => ({ error: e.message })) : Promise.resolve(null),
+      org ? allPages(cfg, `is:pr is:open draft:false org:${org} -author:@me archived:false`).catch((e: Error) => ({ error: e.message })) : Promise.resolve(null),
     ]);
     // Opened time of my own PRs, which the Mine tab (Get-PrStatus) does not carry.
     const opened: Record<string, string> = {};
@@ -501,6 +518,7 @@ export async function readReviewRequests(cfg: Config): Promise<Section<ReviewReq
       if (seen.has(key)) continue;
       seen.add(key);
       const author = n.author?.login ?? '';
+      const viaTeam = team && (n.timelineItems?.nodes ?? []).some((x: any) => x.requestedReviewer?.slug?.toLowerCase() === team) ? team : undefined;
       const reviews: { state: string; author?: { login: string } }[] = n.latestOpinionatedReviews?.nodes ?? [];
       const by = (s: string) => reviews.filter(r => r.state === s && r.author?.login && r.author.login !== author).map(r => r.author!.login);
       const approvedBy = by('APPROVED');
@@ -519,7 +537,7 @@ export async function readReviewRequests(cfg: Config): Promise<Section<ReviewReq
         myLast: my ? { state: my.state, at: my.submittedAt, commit: my.commit?.oid ?? '' } : undefined,
         authorAt: [...(n.comments?.nodes ?? []).filter((x: any) => x.author?.login === author).map((x: any) => x.createdAt),
           ...(n.reviews?.nodes ?? []).filter((x: any) => x.author?.login === author && x.submittedAt).map((x: any) => x.submittedAt)].sort().pop(),
-        involved: i < involved,
+        involved: i < involved || !!viaTeam, viaTeam,
         authorName: n.author?.name || undefined, base: n.baseRefName, branch: n.headRefName,
         additions: n.additions, deletions: n.deletions, files: n.changedFiles,
         ci: n.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null, conflict: n.mergeable === 'CONFLICTING',

@@ -843,6 +843,8 @@ function renderToReview(tab) {
     else if (busy) side = [el('a', { href: '#sessions' }, pill(`Reviewing · ${ago(busy.createdAt).replace(' ago', '')}`, 'blue', `Last activity ${ago(busy.updatedAt)}`)),
       el('button', { type: 'button', class: 'ghost sm danger', 'data-cmd': 'review.cancel', 'data-id': busy.id,
         'data-confirm': `Cancel the review of ${r.pr}? Nothing is posted if it has not reached the posting step.` }, 'Cancel')];
+    // Same commit, only a reply since: /review-queue never posts a second review on a commit, so a run would skip it.
+    else if (atHead && replied(r)) side = el('a', { href: r.url, class: 'btn ghost sm', title: 'The author replied but pushed nothing new. /review-queue skips a commit you already reviewed; answer the reply on GitHub.' }, 'Read the reply');
     else side = el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'review.run', 'data-pr': r.pr,
       'data-confirm': `Review ${r.pr} now with /review-queue? It posts Request changes or Comment on GitHub by itself; an approval is only queued for your OK.` },
       (mine && !atHead) || dismissed(r) ? 'Review again' : 'Review now');
@@ -852,6 +854,7 @@ function renderToReview(tab) {
         prTitle(r.pr, r.url, r.title, r.branch),
         meta(baseChip(r.base), authorChip(r), sizeChip(r), ciChip(r.ci), r.conflict ? chip('conflict', 'red', 'Not mergeable: the base moved') : null,
           twinsChip(r, sec.items),
+          r.viaTeam ? chip(`team: ${r.viaTeam}`, 'blue', `Review requested from your team ${r.viaTeam}; GitHub dropped it from the request list once a member reviewed`) : null,
           chip(`${r.devApprovals}/${need} approvals`, r.enough ? 'green' : r.devApprovals ? 'blue' : '', approvals),
           r.changesBy.length ? chip(`changes: ${r.changesBy.map(who).join(', ')}`, 'red', `Changes requested by ${r.changesBy.join(', ')}`) : null,
           r.commentedBy?.length ? chip(`${plural(r.commentedBy.length, 'comment')}`, '', `Commented by ${r.commentedBy.join(', ')} (not an approval)`) : null,
