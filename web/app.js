@@ -177,7 +177,8 @@ function renderNeeds(d) {
   fill('needs', rest.sort((a, b) => order[a.level] - order[b.level]).map(n => el('li', { class: n.level },
     el('span', { class: 'ic' }, icon(AREA_ICON[n.area] || 'alert')),
     el('div', { class: 't' }, n.ticket ? el('b', {}, n.ticket) : null, el('span', {}, n.text)),
-    pill(n.area), n.url ? el('a', { href: n.url }, n.url.startsWith('#') ? 'View' : 'Open') : null)));
+    pill(n.area), n.session ? el('button', { type: 'button', class: 'primary sm', 'data-log': n.session, 'data-goto': 'sessions' }, 'Reply')
+      : n.url ? el('a', { href: n.url }, n.url.startsWith('#') ? 'View' : 'Open') : null)));
 }
 
 // The ticket's own Claude process (claude -n KEY or close-KEY), if one is running on this machine.
@@ -626,6 +627,8 @@ function renderSessions(d) {
   if (!list.length) return fill('sessions-list', empty('No sessions yet. Start one here, or with Review now on a PR.'));
   const focused = document.activeElement?.dataset?.draft;
   const caret = focused ? document.activeElement.selectionEnd : 0;
+  // A session that asks you something shows its log, so the question is on screen without a click.
+  for (const s of list) if (s.status === 'permission' || (s.status === 'waiting' && !s.oneShot && Date.now() - Date.parse(s.updatedAt) < 86400_000)) openLogs.add(s.id);
   fill('sessions-list', list.slice(0, 30).map(s => {
     const [label, cls] = STATUS[s.status] || [s.status, ''];
     const p = s.pending;

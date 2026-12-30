@@ -164,8 +164,8 @@ test('a session that ended its turn with a question is something that needs me; 
   const base: any = { stop: { set: false }, queue: { items: [] }, relay: { alive: true }, tickets: { items: [] }, cfg: {} };
   const at = new Date().toISOString();
   const out = needsMe({ ...base, sessions: [
-    { title: 'pr-status fix', status: 'waiting', updatedAt: at },
+    { id: 'S9', title: 'pr-status fix', status: 'waiting', updatedAt: at },
     { title: 'review x', status: 'waiting', oneShot: true, updatedAt: at },
     { title: 'old', status: 'waiting', updatedAt: '2020-01-01T00:00:00Z' }] });
-  assert.deepEqual(out.filter(n => n.area === 'Session').map(n => n.text), ['pr-status fix waits for your reply (Sessions)']);
+  assert.deepEqual(out.filter(n => n.area === 'Session').map(n => [n.text, n.session]), [['pr-status fix waits for your reply (Sessions)', 'S9']]);
 });
