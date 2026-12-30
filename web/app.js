@@ -770,7 +770,7 @@ document.addEventListener('click', async e => {
     : ds.cmd === 'ticket.launch' ? { ticket: ds.ticket, resume: ds.resume === '1' }
     : ds.cmd === 'ticket.close' ? { ticket: ds.ticket }
     : ds.cmd === 'relay.launch' ? {}
-    : ds.cmd === 'session.send' ? { id: ds.id, text: drafts.get(ds.id) || '' }
+    : ds.cmd === 'session.send' ? { id: ds.id, text: [ds.text, drafts.get(ds.id)?.trim()].filter(Boolean).join('. ') }
     : ds.cmd.startsWith('stop.') ? {}
     : { id: ds.id };
   if (ds.cmd === 'session.send' && !params.text.trim()) return toast('Write a message first.', true);
@@ -877,7 +877,7 @@ const drafts = new Map();
 document.addEventListener('input', e => { const id = e.target.dataset?.draft; if (id) drafts.set(id, e.target.value); });
 document.addEventListener('keydown', e => {
   const id = e.target.dataset?.draft;
-  if (id && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.target.parentElement.querySelector('[data-cmd="session.send"]')?.click(); }
+  if (id && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.target.parentElement.querySelector('[data-cmd="session.send"]:not([data-text])')?.click(); }
 });
 // A session's question (AskUserQuestion): pick an option per question, or write your own, then send.
 const choices = new Map(); // requestId -> { question: answer }
@@ -927,9 +927,14 @@ document.addEventListener('input', e => {
 });
 function composer(s) {
   if (s.oneShot || s.status === 'permission') return null;
+  // The session ended its turn on a question: answer it with one click; any text typed is sent after it.
+  const asks = s.status === 'waiting' && /\?/.test(s.message || '');
+  const quick = (label, cls) => el('button', { type: 'button', class: `${cls} sm`, 'data-cmd': 'session.send', 'data-id': s.id, 'data-text': label,
+    title: `Send "${label}" (plus anything typed in the box)` }, label);
   return el('div', { class: 'composer' },
     el('textarea', { rows: '2', 'data-draft': s.id, placeholder: s.live ? 'Message (Ctrl+Enter to send)' : 'Message to resume the session (Ctrl+Enter)' }),
-    el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'session.send', 'data-id': s.id }, 'Send'));
+    asks ? quick('Yes', 'primary') : null, asks ? quick('No', 'ghost') : null,
+    el('button', { type: 'button', class: `${asks ? 'ghost' : 'primary'} sm`, 'data-cmd': 'session.send', 'data-id': s.id }, 'Send'));
 }
 
 // Desktop notification when a session needs you (only after the page has been allowed to notify).
