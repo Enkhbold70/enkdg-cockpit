@@ -854,6 +854,9 @@ function renderSessions(d) {
       el('div', { class: 'actions' },
         s.live ? el('button', { type: 'button', class: 'ghost sm danger', 'data-cmd': s.kind === 'review' ? 'review.cancel' : 'session.stop', 'data-id': s.id,
           'data-confirm': s.kind === 'review' ? `Cancel ${s.title}?` : `Stop ${s.title}?` }, s.kind === 'review' ? 'Cancel' : 'Stop')
+          // A session paused by a cockpit restart still waits for me: Stop closes it out of "Needs me".
+          : ['waiting', 'permission'].includes(s.status) ? el('button', { type: 'button', class: 'ghost sm danger', 'data-cmd': 'session.stop', 'data-id': s.id,
+            'data-confirm': `Stop ${s.title}? It is paused; a later message would resume it.` }, 'Stop')
           : el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'session.remove', 'data-id': s.id }, 'Remove'),
         el('button', { type: 'button', class: 'ghost sm', 'data-log': s.id }, openLogs.has(s.id) ? 'Hide log' : 'Show log')),
       openLogs.has(s.id) ? el('div', { class: 'log', id: `log-${s.id}` }, el('div', { class: 'muted small' }, 'Loading…')) : null,
