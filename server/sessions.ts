@@ -14,6 +14,8 @@ export interface Session {
   id: string; claudeSessionId: string; started: boolean;
   kind: SessionKind; title: string; ticket?: string; cwd: string; model: string; effort: string;
   status: SessionStatus; message: string; createdAt: string; updatedAt: string;
+  /** What the last reply asks for, so the page offers only answers that fit (askKind). */
+  ask?: AskKind;
   pending: PendingPermission | null; costUsd: number; turns: number; env: Record<string, string>;
   /** End the process after the first finished turn (a one-off job such as one PR review). */
   oneShot?: boolean; subject?: string; permissionMode?: string;
@@ -80,7 +82,7 @@ export class SessionHost extends EventEmitter {
     const p = this.live.get(id) ?? this.spawn(s);
     this.log(s, 'user', text);
     p.stdin!.write(JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n');
-    this.set(s, { status: 'working', message: 'Working' });
+    this.set(s, { status: 'working', message: 'Working', ask: undefined });
   }
 
   /** The user's answer to a permission prompt; the host never answers one by itself. */
@@ -99,7 +101,7 @@ export class SessionHost extends EventEmitter {
     this.log(s, 'permission', isQuestion && answers
       ? `Answered: ${Object.entries(answers).map(([q, a]) => `${q} → ${a}`).join('; ')}`
       : `${allow ? 'Allowed' : 'Denied'}: ${s.pending.tool}${note ? ` (${note})` : ''}`);
-    this.set(s, { pending: null, status: 'working', message: 'Working' });
+    this.set(s, { pending: null, status: 'working', message: 'Working', ask: undefined });
   }
 
   stop(id: string, why = 'Stopped by you') {
@@ -194,7 +196,7 @@ export class SessionHost extends EventEmitter {
         s.costUsd += Number(e.total_cost_usd ?? 0); s.turns += Number(e.num_turns ?? 0);
         const text = typeof e.result === 'string' ? e.result : '';
         this.log(s, 'result', `${e.is_error ? 'Turn ended with an error' : 'Turn finished'}${text ? `: ${text.slice(0, 4000)}` : ''}`);
-        this.set(s, { status: 'waiting', message: text ? firstLine(text) : (e.is_error ? 'Ended with an error' : 'Waiting for you') });
+        this.set(s, { status: 'waiting', message: text ? firstLine(text) : (e.is_error ? 'Ended with an error' : 'Waiting for you'), ask: askKind(text) });
         this.emit('attention', s, 'waiting');
         if (s.oneShot) this.live.get(s.id)?.stdin?.end(); // the process exits; the close handler marks it done
         break;
@@ -227,6 +229,16 @@ export function killTree(p: ChildProcess) {
     if (process.platform === 'win32') spawn('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
     else p.kill();
   }
+}
+export type AskKind = 'yesno' | 'yesall' | 'choice' | 'open';
+/** Reads the end of a reply: a plain yes/no question, a list answered by "yes to all" or numbers, a choice between
+ *  options (where Yes would be ambiguous), or nothing asked. */
+export function askKind(text: string): AskKind {
+  const tail = text.trim().slice(-700);
+  if (/\byes to all\b/i.test(tail)) return 'yesall';
+  if (/\b(either|which (one|of)|or (start|draft|do|run|post|leave|skip|keep)\b)|give the numbers|pick (one|a)\b/i.test(tail)) return 'choice';
+  if (/\?\s*(\*\*)?\s*$|\?\s*\n/.test(tail) || /\b(reply|answer|say) ["'*]?yes\b|\b(go ahead|proceed|confirm)\b/i.test(tail)) return 'yesno';
+  return 'open';
 }
 const firstLine = (t: string) => t.trim().split('\n')[0].slice(0, 200);
 function toolBrief(name: string, i: any): string {

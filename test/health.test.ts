@@ -77,3 +77,12 @@ test('a ticket can wait on another ticket or PR, and the wait can be removed', a
   removeWait(dir, 'RPI-2228', 0);
   assert.deepEqual(readWaits(dir).items, {});
 });
+
+test('askKind offers Yes/No only for a plain yes/no question', async () => {
+  const { askKind } = await import('../server/sessions.ts');
+  assert.equal(askKind('Draft is above.\n\nPost it on rp-x#66?'), 'yesno');
+  assert.equal(askKind('All set. Reply "yes" to go ahead.'), 'yesno');
+  assert.equal(askKind('I can draft the release note or start on RPI-845 next if you want either.'), 'choice');
+  assert.equal(askKind('1. Post?\n2. Request review?\n\nReply "yes to all" or give the numbers.'), 'yesall');
+  assert.equal(askKind('Done. The PR is merged.'), 'open');
+});

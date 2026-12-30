@@ -1511,14 +1511,16 @@ document.addEventListener('input', e => {
 });
 function composer(s) {
   if (s.oneShot || s.status === 'permission') return null;
-  // A session waiting for a reply often asks for a yes ("reply X to go ahead" has no "?"): answer in one click.
-  const asks = s.status === 'waiting';
+  // One-click answers only where they cannot be misread: Yes/No for a yes/no question, "Yes to all" for a numbered
+  // list that offers it; a choice between options gets the text box only.
+  const asks = s.status === 'waiting' && s.ask === 'yesno', all = s.status === 'waiting' && s.ask === 'yesall';
+  const hint = s.status === 'waiting' && s.ask === 'choice' ? 'It offers a choice: write which one (Ctrl+Enter to send)' : null;
   const quick = (label, cls) => el('button', { type: 'button', class: `${cls} sm`, 'data-cmd': 'session.send', 'data-id': s.id, 'data-text': label,
     title: `Send "${label}" (plus anything typed in the box)` }, label);
   return el('div', { class: 'composer' },
-    el('textarea', { rows: '2', 'data-draft': s.id, placeholder: s.live ? 'Message (Ctrl+Enter to send)' : 'Message to resume the session (Ctrl+Enter)' }),
-    asks ? quick('Yes', 'primary') : null, asks ? quick('No', 'ghost') : null,
-    el('button', { type: 'button', class: `${asks ? 'ghost' : 'primary'} sm`, 'data-cmd': 'session.send', 'data-id': s.id }, 'Send'));
+    el('textarea', { rows: '2', 'data-draft': s.id, placeholder: hint || (s.live ? 'Message (Ctrl+Enter to send)' : 'Message to resume the session (Ctrl+Enter)') }),
+    asks ? quick('Yes', 'primary') : null, asks ? quick('No', 'ghost') : null, all ? quick('Yes to all', 'primary') : null,
+    el('button', { type: 'button', class: `${asks || all ? 'ghost' : 'primary'} sm`, 'data-cmd': 'session.send', 'data-id': s.id }, 'Send'));
 }
 
 // Desktop notification when a session needs you (only after the page has been allowed to notify).
