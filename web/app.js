@@ -280,9 +280,15 @@ function cardActions(t, q, running) {
   }
   if (closing?.hosted) return log('Answer', 'primary');
   if (closing) return pill('closing', 'amber', 'A /tickets finish window is open for this ticket.');
-  if (running) return pill('running', 'green', 'Its own session is working; Resume would start a second owner.');
-  if (t.status !== 'active') return null;
   const btn = (cls, attrs, label) => el('button', { type: 'button', class: `${cls} sm`, ...attrs }, label);
+  const unpause = btn(running ? 'ghost' : 'primary', { 'data-cmd': 'ticket.unpause', 'data-ticket': t.ticket,
+    title: 'Remove the pause file' + (running ? ': the run carries on at its next stage' : '; then press Resume') }, 'Unpause');
+  if (running && t.paused) return [pill('pausing', 'amber', `Paused ${ago(t.paused)}: it stops after the step in hand.`), unpause];
+  if (running) return [pill('running', 'green', 'Its own session is working; Resume would start a second owner.'),
+    btn('ghost', { 'data-cmd': 'ticket.pause', 'data-ticket': t.ticket,
+      'data-confirm': `Pause ${t.ticket}?\n\nWrites state\\tickets\\${t.ticket}.pause. /ticket-work checks it before each stage: it finishes the step in hand, records PAUSED in the audit and stops. Leases and the worktree stay. Unpause, then Resume to carry on.` }, 'Pause')];
+  if (t.status !== 'active') return null;
+  if (t.paused) return [pill('paused', 'amber', `Paused ${ago(t.paused)}. Resume would stop again at once.`), unpause];
   const resume = btn('ghost', { 'data-cmd': 'ticket.launch', 'data-ticket': t.ticket, 'data-resume': '1', title: 'Continue /ticket-work from where it stopped',
     'data-confirm': `Open a new terminal window running:\n\n/ticket-work ${t.ticket} --resume\n\nIt loads the ticket's notes and audit and continues from the first stage not yet proven, exactly as Start-Ticket.ps1 -Launch does.` }, 'Resume');
   // A reviewer waits on an answer: closing now would drop the session that should reply.
@@ -326,12 +332,27 @@ function renderLaunches() {
   }));
 }
 
+// A /ticket-work window with no ticket file: a dry run (it registers nothing) or one still setting up.
+const looseAgents = () => Object.entries(S.agents?.items || {})
+  .filter(([k, a]) => a.kind === 'work' && !(S.tickets?.items || []).some(t => t.ticket === k)).map(([k, a]) => ({ key: k, ...a }));
+function looseCard(a) {
+  const what = a.dry ? 'Dry run: local validation only, no manifest, lease, commit or Jira write.' : 'No ticket file yet: the run may still be setting up.';
+  return el('div', { class: 'card', style: '--accent: var(--brand2)' },
+    el('div', { class: 'head' }, el('span', { class: 'key' }, a.key), pill(a.dry ? 'dry run' : 'no ticket file', a.dry ? 'blue' : 'amber')),
+    el('div', { class: 'run on' }, el('span', { class: `dot ${a.idle ? '' : 'green pulse'}` }),
+      el('span', {}, el('b', {}, a.idle ? 'Window open · idle' : 'Running'),
+        a.idle ? ` · nothing running since ${ago(a.idleSince)} · PID ${a.pid}. You may close that terminal tab.` : ` · PID ${a.pid} · started ${ago(a.started)}`)),
+    el('div', { class: 'next' }, what),
+    el('div', { class: 'foot' }, el('span', {}, `Findings: TicketLogs\\scratchpad\\${a.key}`)));
+}
 function renderTickets(d) {
   renderLaunches();
   const sec = S.tickets || { items: [] };
   const queue = new Map((S.queue?.items || []).map(e => [e.ticket, e]));
   $('tickets-count').textContent = `${d.active.length} active · ${sec.items.length} total`;
-  fill('tickets-active', errLine(sec), d.active.length ? d.active.map(t => ticketCard(t, queue)) : empty('No ticket has moved in the last 24 hours.'));
+  const loose = looseAgents();
+  fill('tickets-active', errLine(sec), d.active.length || loose.length
+    ? [loose.map(looseCard), d.active.map(t => ticketCard(t, queue))] : empty('No ticket has moved in the last 24 hours.'));
   $('tickets-idle-wrap').hidden = !d.idle.length;
   fill('tickets-idle-sum', icon('chevron'), `${plural(d.idle.length, 'idle or closed ticket')}`);
   fill('tickets-idle', d.idle.map(t => ticketCard(t, queue)));
@@ -847,7 +868,7 @@ document.addEventListener('click', async e => {
     : ds.cmd === 'session.permission' ? { id: ds.id, requestId: ds.req, allow: ds.allow === '1', answers: ds.answer ? choices.get(ds.req) : undefined }
     : ds.cmd === 'pr.fix' ? {}
     : ds.cmd === 'ticket.launch' ? { ticket: ds.ticket, resume: ds.resume === '1' }
-    : ds.cmd === 'ticket.close' ? { ticket: ds.ticket }
+    : ['ticket.close', 'ticket.pause', 'ticket.unpause'].includes(ds.cmd) ? { ticket: ds.ticket }
     : ds.cmd === 'relay.launch' || ds.cmd === 'relay.tick' ? {}
     : ds.cmd === 'relay.host' ? { on: ds.on === '1' }
     : ds.cmd === 'session.send' ? { id: ds.id, text: [ds.text, drafts.get(ds.id)?.trim()].filter(Boolean).join('. ') }
@@ -865,6 +886,8 @@ document.addEventListener('click', async e => {
       : ds.cmd === 'review.cancel' ? `Review cancelled. Review lock ${r?.lock || 'none'}.`
       : ds.cmd === 'ticket.launch' ? `Terminal window opened: ${r.prompt}`
       : ds.cmd === 'ticket.close' ? `${ds.ticket} is closing under Sessions: press Answer on its card when it asks.`
+      : ds.cmd === 'ticket.pause' ? `${ds.ticket} pauses after the step in hand.`
+      : ds.cmd === 'ticket.unpause' ? `${ds.ticket} unpaused.`
       : ds.cmd === 'relay.launch' ? 'Terminal window opened: /ci-relay'
       : ds.cmd === 'relay.host' ? (r.enabled ? `Relay hosted here${r.step?.ticked ? ': first tick started.' : r.step?.skip ? ` (idle: ${r.step.skip}).` : '.'}` : 'Relay hosting turned off.')
       : ds.cmd === 'relay.tick' ? 'Relay tick started under Sessions.'

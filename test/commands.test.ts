@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { readTickets } from '../server/readers.ts';
 import { drainReviews, endClosedTickets, readPending, runCommand, ticketPrompt, type Ctx } from '../server/commands.ts';
 
 function ctx(requests: any[] = []) {
@@ -201,4 +202,19 @@ test('pr.fix hosts /pr-status fix; question answers are checked before they reac
   await assert.rejects(runCommand(c, 'session.permission', { id: 'S1', requestId: 'r1', allow: true, answers: { 'Post it?': ' ' } }, false), /needs an answer/);
   await runCommand(c, 'session.permission', { id: 'S1', requestId: 'r1', allow: true, answers: { 'Post it?': 'Yes' } }, false);
   assert.deepEqual(got[0], ['S1', 'r1', true, '', { 'Post it?': 'Yes' }]);
+});
+
+test('ticket.pause writes the pause file the run checks; unpause removes it; the reader shows it', async () => {
+  const { c, stateDir } = ctx();
+  await assert.rejects(runCommand(c, 'ticket.pause', { ticket: 'RPI-4' }, true), /ticket state folder/);
+  fs.mkdirSync(path.join(stateDir, 'tickets'));
+  fs.writeFileSync(path.join(stateDir, 'tickets', 'RPI-4.json'), JSON.stringify({ ticket: 'RPI-4', status: 'active', repos: {} }));
+  await assert.rejects(runCommand(c, 'ticket.pause', { ticket: 'RPI-4' }, false), /confirm/i);
+  await runCommand(c, 'ticket.pause', { ticket: '4' }, true);
+  const file = path.join(stateDir, 'tickets', 'RPI-4.pause');
+  assert.ok(fs.existsSync(file));
+  assert.ok(readTickets(c.cfg).items[0].paused);
+  await runCommand(c, 'ticket.unpause', { ticket: 'RPI-4' }, false);
+  assert.ok(!fs.existsSync(file));
+  assert.equal(readTickets(c.cfg).items[0].paused, undefined);
 });

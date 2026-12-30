@@ -6,6 +6,7 @@ import { readRelay, readStop, type ReviewRequest } from './readers.ts';
 import type { SessionHost, SessionKind } from './sessions.ts';
 import { readRelayHost, relayStep, writeRelayHost } from './relayhost.ts';
 
+export const pauseFile = (cfg: Config, ticket: string) => path.join(cfg.stateDir, 'tickets', `${ticket}.pause`);
 const relayCtx = (ctx: Ctx) => ({ cfg: ctx.cfg, host: ctx.host, dataDir: ctx.dataDir, terminal: ctx.relay });
 
 export interface Ctx {
@@ -263,6 +264,22 @@ export const COMMANDS: Record<string, Command> = {
   },
   'session.stop': { confirm: true, run(ctx, p) { ctx.host.stop(str(p, 'id')); } },
   'session.remove': { confirm: false, run(ctx, p) { ctx.host.remove(str(p, 'id')); } },
+  // Pause one ticket run: /ticket-work checks state\tickets\<KEY>.pause before each stage and stops cleanly
+  // (stages.md). Unpause only removes the file; Resume then continues the run.
+  'ticket.pause': {
+    confirm: true,
+    run(ctx, p) {
+      const ticket = ticketKey(p);
+      const f = pauseFile(ctx.cfg, ticket);
+      if (!fs.existsSync(path.dirname(f))) throw new Error('No ticket state folder.');
+      fs.writeFileSync(f, `Paused from EnkDG Cockpit at ${new Date().toISOString()}\n`);
+      return { ticket, paused: true };
+    },
+  },
+  'ticket.unpause': {
+    confirm: false,
+    run(ctx, p) { const ticket = ticketKey(p); const f = pauseFile(ctx.cfg, ticket); if (fs.existsSync(f)) fs.unlinkSync(f); return { ticket, paused: false }; },
+  },
   'stop.set': {
     confirm: true,
     run(ctx) { fs.writeFileSync(readStop(ctx.cfg).file, `Set from EnkDG Cockpit at ${new Date().toISOString()}\n`); },

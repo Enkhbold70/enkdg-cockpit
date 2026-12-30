@@ -83,6 +83,7 @@ export interface TicketView {
   ticket: string; status: string; line?: string; vm?: string | null; session?: string;
   created?: string; updated?: string; repos: { name: string; branch?: string; base?: string; path?: string }[];
   audit?: { updated: string; last: string[] }; idleHours?: number; error?: string; lastActivity?: string;
+  paused?: string; // when state\tickets\<KEY>.pause was written
   stage?: { name: string; status: string; start?: string; runStarted?: string; mode?: string; done: number; total: number };
 }
 
@@ -127,13 +128,14 @@ export function sessionIdle(dir: string | undefined, pid: number, minMinutes = 5
  * /tickets finish window the cockpit opened. A working session wins over a closing one.
  */
 export function ticketAgents(list: { pid: number; started: string; cmd: string }[]) {
-  const items: Record<string, { pid: number; started: string; kind: 'work' | 'close'; idle?: boolean; idleSince?: string }> = {};
+  const items: Record<string, { pid: number; started: string; kind: 'work' | 'close'; dry?: boolean; idle?: boolean; idleSince?: string }> = {};
   for (const p of list) {
     const m = /\s-n\s+'?"?(close-)?([A-Z]+-\d+)\b/i.exec(p.cmd ?? '');
     if (!m) continue;
     const key = m[2].toUpperCase(), kind = m[1] ? 'close' : 'work';
     const cur = items[key];
-    if (!cur || (cur.kind === kind ? cur.started < p.started : kind === 'work')) items[key] = { pid: p.pid, started: p.started, kind };
+    const dry = kind === 'work' && /\s--dry\b/.test(p.cmd ?? '');
+    if (!cur || (cur.kind === kind ? cur.started < p.started : kind === 'work')) items[key] = { pid: p.pid, started: p.started, kind, ...(dry ? { dry } : {}) };
   }
   return items;
 }
@@ -164,6 +166,8 @@ export function readTickets(cfg: Config): Section<TicketView[]> {
       v.audit = { updated: st.mtime.toISOString(), last: tailLines(audit, 3) };
     }
     v.stage = readStage(cfg, v.ticket);
+    const pause = path.join(dir, `${v.ticket}.pause`);
+    if (fs.existsSync(pause)) v.paused = fs.statSync(pause).mtime.toISOString();
     // Compare as times: the manifest stores local time without a zone, the audit and timing logs UTC.
     const last = Math.max(Date.parse(v.updated ?? '') || 0, Date.parse(v.audit?.updated ?? '') || 0, Date.parse(v.stage?.start ?? '') || 0);
     if (last) { v.idleHours = Math.round((Date.now() - last) / 3_600_000); v.lastActivity = new Date(last).toISOString(); }
