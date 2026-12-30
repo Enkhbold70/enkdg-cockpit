@@ -335,16 +335,21 @@ function ticketCard(t, queue) {
       el('span', { class: 'actions' }, cardActions(t, q, running))));
 }
 // The latest run's stages as one bar: width by minutes, colour by result; folded so the card stays short.
-const STAGE_CLS = { PASS: 'green', DONE: 'green', OK: 'green', OPEN: 'blue', BLOCKED: 'red', FAIL: 'red', SKIP: '', SKIPPED: '' };
+const STAGE_CLS = { PASS: 'green', DONE: 'green', OK: 'green', OPEN: 'blue', BLOCKED: 'amber', FAIL: 'red', FAILED: 'red', SKIP: '', SKIPPED: '' };
 function timeline(t) {
   const rows = t.stage?.timeline || [];
   if (!rows.length) return null;
   const total = rows.reduce((s, r) => s + r.min, 0) || 1;
-  const label = `${t.stage.mode && t.stage.mode !== 'new' ? `${t.stage.mode} run` : 'Latest run'} · ${plural(rows.length, 'stage')} · ${minText(total)}${t.stage.runs > 1 ? ` · run ${t.stage.runs}` : ''}`;
+  // Say how the run ended and where it stopped, so a colour is never the only signal.
+  const last = rows.at(-1), stops = rows.filter(r => r.status === 'BLOCKED' && r !== last);
+  const mode = t.stage.mode === 'dry' ? 'Dry run (local check only, not the delivery)' : t.stage.mode === 'resume' ? 'Resumed run' : 'Last /ticket-work run';
+  const end = last.status === 'BLOCKED' ? `stopped at ${last.name}${last.wait ? ` (${last.wait})` : ''}`
+    : ['FAIL', 'FAILED'].includes(last.status) ? `failed at ${last.name}` : last.status === 'OPEN' ? `now in ${last.name}` : `ended with ${last.name} ${last.status}`;
+  const label = `${mode} · ${end} · ${plural(rows.length, 'stage')} · ${minText(total)}${stops.length ? ` · waited for you at ${stops.map(r => r.name).join(', ')}` : ''}${t.stage.runs > 1 ? ` · run ${t.stage.runs} of ${t.stage.runs}` : ''}`;
   const tip = r => [r.name, r.status, `${minText(r.min)}`, r.wait && `waited: ${r.wait}`, r.start && `started ${fmt(r.start)}`].filter(Boolean).join(' · ');
   const key = `tl:${t.ticket}`;
   return el('details', { class: 'timeline', 'data-fold': key, open: openFolds.has(key) || null },
-    el('summary', {}, el('span', { class: 'tl-bar' }, rows.map(r => el('span', { class: `tl-seg ${STAGE_CLS[r.status] ?? ''}`, style: `flex-grow: ${Math.max(r.min, total / 60)}`, title: tip(r) }))),
+    el('summary', { title: 'Each block is one stage of the run, width by minutes. Green passed, amber stopped for a decision, red failed, blue running. Click for the list.' }, el('span', { class: 'tl-bar' }, rows.map(r => el('span', { class: `tl-seg ${STAGE_CLS[r.status] ?? ''}`, style: `flex-grow: ${Math.max(r.min, total / 60)}`, title: tip(r) }))),
       el('span', { class: 'muted small' }, label)),
     el('ol', { class: 'tl-list' }, rows.map(r => el('li', { class: STAGE_CLS[r.status] ?? '' },
       el('span', { class: 'dot ' + (STAGE_CLS[r.status] ?? '') }), el('span', { class: 'n' }, r.name), el('span', { class: 'st' }, r.status || ''),
