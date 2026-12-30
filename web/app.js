@@ -1292,6 +1292,8 @@ function vmLab(v, h) {
   const usable = owner && t?.status === 'active' && String(t.vm || '').toLowerCase() === v.name;
   if (!owner) out.push(el('div', { class: 'next' }, 'Not leased. Lab actions run only for the ticket that holds the VM: start that ticket with this VM first (Run a ticket, VM field).'));
   else if (!usable) out.push(el('div', { class: 'next bad' }, `${owner} holds the lease, but its ticket file is ${t ? `${t.status}${t.vm ? ` and names ${t.vm}` : ' and names no VM'}` : 'missing'}. Lab actions need both to match.`));
+  else if (agentOf(owner) && agentOf(owner).kind !== 'close' && !agentOf(owner).idle) out.push(el('div', { class: 'next' },
+    `${owner}'s own session is working (PID ${agentOf(owner).pid}) and drives this VM itself. Lab actions here wait until it stops, so two owners never act on one VM.`));
   else {
     const line = (t.line || '').replace(/\//g, '-');
     const snaps = (h?.checkpoints || []).filter(c => c.name.startsWith(`${line} - `)).map(c => c.name);

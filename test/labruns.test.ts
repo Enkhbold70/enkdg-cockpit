@@ -72,6 +72,9 @@ test('lab.run needs the ticket active, naming the VM and holding its lease; neve
   lease('RPI-9');
   await assert.rejects(run({}), /leased to RPI-9.*No forced takeover/);
   lease('RPI-7');
+  c.agents = () => ({ 'RPI-7': { pid: 55, kind: 'work' } });
+  await assert.rejects(run({}), /own session is working \(PID 55\)/);
+  c.agents = () => ({ 'RPI-7': { pid: 55, kind: 'work', idle: true } });
   assert.deepEqual(await runCommand(c, 'lab.plan', { vm: 'enk12ora', ticket: 'RPI-7', action: 'analyze' }, false), { script: 'Analyze-Prism.ps1', args: ['-VM', 'enk12ora'] });
   assert.equal(calls.length, 0);
   await run({});

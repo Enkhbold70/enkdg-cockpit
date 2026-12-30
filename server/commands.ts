@@ -41,6 +41,9 @@ async function labPlan(ctx: Ctx, p: Params) {
   const leases = readJsonFile(path.join(ctx.cfg.stateDir, 'vm-leases.json')) ?? {};
   const lease = Object.entries(leases).find(([k]) => k.toLowerCase() === vm)?.[1] as any;
   if (lease?.ticket !== ticket) throw new Error(`${vm} is ${lease ? `leased to ${lease.ticket}` : 'not leased'}; ${ticket} must hold its lease. No forced takeover.`);
+  // One owner deploys: while the ticket's own session works, the VM is its to drive (an idle window is not working).
+  const agent = ctx.agents?.()[ticket];
+  if (agent && agent.kind !== 'close' && !agent.idle) throw new Error(`${ticket}'s own session is working (PID ${agent.pid}) and owns ${vm}; lab actions wait until it stops.`);
   if (readVms(ctx.cfg).items.find(v => v.name === vm)?.busy) throw new Error(`A lab operation is already running on ${vm}.`);
   if (ctx.labs.liveOn(vm)) throw new Error(`A lab run is already going on ${vm}.`);
   const keep = p.keep === true;
