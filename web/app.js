@@ -927,8 +927,8 @@ document.addEventListener('input', e => {
 });
 function composer(s) {
   if (s.oneShot || s.status === 'permission') return null;
-  // The session ended its turn on a question: answer it with one click; any text typed is sent after it.
-  const asks = s.status === 'waiting' && /\?/.test(s.message || '');
+  // A session waiting for a reply often asks for a yes ("reply X to go ahead" has no "?"): answer in one click.
+  const asks = s.status === 'waiting';
   const quick = (label, cls) => el('button', { type: 'button', class: `${cls} sm`, 'data-cmd': 'session.send', 'data-id': s.id, 'data-text': label,
     title: `Send "${label}" (plus anything typed in the box)` }, label);
   return el('div', { class: 'composer' },
