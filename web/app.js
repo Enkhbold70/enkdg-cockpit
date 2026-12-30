@@ -99,7 +99,7 @@ function derive() {
     vms, vmsFree: vms.filter(v => !v.lease && !v.busy && !(v.assigned || []).length),
     needs: S.needs || [],
     reviewWait: (S.reviews?.items?.approvals?.length || 0) + (S.reviews?.items?.held?.length || 0),
-    toReview: (S.requests?.items || []).filter(r => !r.enough && !reviewedAtHead(r)),
+    toReview: (S.requests?.items || []).filter(needsMyReview),
     liveSessions: (S.sessions || []).filter(s => s.live),
     // Asking for a permission, or a live session whose turn ended with a question for you.
     sessionsWaiting: (S.sessions || []).filter(s => s.status === 'permission' || (s.status === 'waiting' && !s.oneShot && Date.now() - Date.parse(s.updatedAt) < 86400_000)),
@@ -379,26 +379,52 @@ function waitBlock(t) {
     return el('ul', {}, rows);
   }));
 }
-// The latest run's stages as one bar: width by minutes, colour by result; folded so the card stays short.
+// Stages plus the gaps between them. A gap after a BLOCKED stage is time the run waited for you; any other gap
+// is time no stage was clocked (work between stages, or the session sat idle). Overlapping stages make no gap.
+function stageSpans(rows) {
+  const out = []; let edge = null, edgeRow = null;
+  for (const r of rows) {
+    const s = Date.parse(r.start), e = Date.parse(r.end || r.start);
+    if (edge != null && s - edge >= 60_000) {
+      const you = edgeRow.status === 'BLOCKED', resumed = /resume/i.test(r.name);
+      out.push({ gap: true, you, ms: s - edge, start: new Date(edge).toISOString(), end: r.start,
+        why: you ? `Waiting for you: ${edgeRow.name} stopped${edgeRow.wait ? ` for a ${edgeRow.wait}` : ''}${resumed ? '; it ends when you resumed the run' : ''}.`
+          : `Not clocked: between ${edgeRow.name} and ${r.name}. The session worked outside a timed stage (notes, audit, waiting on an agent) or sat idle.` });
+    }
+    out.push({ ...r, ms: isNaN(e) || r.status === 'OPEN' ? Date.now() - s : e - s });
+    if (!isNaN(e) && (edge == null || e >= edge)) { edge = e; edgeRow = r; }
+  }
+  return out;
+}
+const spanDur = ms => { const sec = Math.round(ms / 1000); if (sec < 60) return `${sec} s`; const m = Math.round(sec / 60); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
+// Elapsed time of a run split into stage time, waiting for you and time no stage clocked.
+function spanTotals(spans) {
+  const first = spans.find(x => !x.gap), lastEnd = Math.max(...spans.filter(x => !x.gap).map(x => Date.parse(x.start) + x.ms));
+  const elapsed = first ? lastEnd - Date.parse(first.start) : 0;
+  const you = spans.filter(x => x.gap && x.you).reduce((a, x) => a + x.ms, 0), idle = spans.filter(x => x.gap && !x.you).reduce((a, x) => a + x.ms, 0);
+  return { elapsed, you, idle, work: Math.max(0, elapsed - you - idle) };
+}
+// The latest run as one bar: stages coloured by result, gaps hatched. The full list with times is in the card's drawer.
 const STAGE_CLS = { PASS: 'green', DONE: 'green', OK: 'green', OPEN: 'blue', BLOCKED: 'amber', FAIL: 'red', FAILED: 'red', SKIP: '', SKIPPED: '' };
 function timeline(t) {
   const rows = t.stage?.timeline || [];
   if (!rows.length) return null;
-  const total = rows.reduce((s, r) => s + r.min, 0) || 1;
+  const spans = stageSpans(rows), tot = spanTotals(spans);
   // Say how the run ended and where it stopped, so a colour is never the only signal.
-  const last = rows.at(-1), stops = rows.filter(r => r.status === 'BLOCKED' && r !== last);
+  const last = rows.at(-1);
   const mode = t.stage.mode === 'dry' ? 'Dry run (local check only, not the delivery)' : t.stage.mode === 'resume' ? 'Resumed run' : 'Last /ticket-work run';
   const end = last.status === 'BLOCKED' ? `stopped at ${last.name}${last.wait ? ` (${last.wait})` : ''}`
     : ['FAIL', 'FAILED'].includes(last.status) ? `failed at ${last.name}` : last.status === 'OPEN' ? `now in ${last.name}` : `ended with ${last.name} ${last.status}`;
-  const label = `${mode} · ${end} · ${plural(rows.length, 'stage')} · ${minText(total)}${stops.length ? ` · waited for you at ${stops.map(r => r.name).join(', ')}` : ''}${t.stage.runs > 1 ? ` · run ${t.stage.runs} of ${t.stage.runs}` : ''}`;
-  const tip = r => [r.name, r.status, `${minText(r.min)}`, r.wait && `waited: ${r.wait}`, r.start && `started ${fmt(r.start)}`].filter(Boolean).join(' · ');
-  const key = `tl:${t.ticket}`;
-  return el('details', { class: 'timeline', 'data-fold': key, open: openFolds.has(key) || null },
-    el('summary', { title: 'Each block is one stage of the run, width by minutes. Green passed, amber stopped for a decision, red failed, blue running. Click for the list.' }, el('span', { class: 'tl-bar' }, rows.map(r => el('span', { class: `tl-seg ${STAGE_CLS[r.status] ?? ''}`, style: `flex-grow: ${Math.max(r.min, total / 60)}`, title: tip(r) }))),
-      el('span', { class: 'muted small' }, label)),
-    el('ol', { class: 'tl-list' }, rows.map(r => el('li', { class: STAGE_CLS[r.status] ?? '' },
-      el('span', { class: 'dot ' + (STAGE_CLS[r.status] ?? '') }), el('span', { class: 'n' }, r.name), el('span', { class: 'st' }, r.status || ''),
-      el('span', { class: 'm' }, r.min ? minText(r.min) : '–'), r.wait ? el('span', { class: 'muted small' }, r.wait) : null))));
+  const label = `${mode} · ${end} · ${plural(rows.length, 'stage')}${t.stage.runs > 1 ? ` · run ${t.stage.runs} of ${t.stage.runs}` : ''}`;
+  const split = [`${spanDur(tot.elapsed)} elapsed`, `${spanDur(tot.work)} in stages`, tot.you ? `${spanDur(tot.you)} waiting for you` : null, tot.idle ? `${spanDur(tot.idle)} not clocked` : null].filter(Boolean).join(' · ');
+  const tip = x => x.gap ? `${spanDur(x.ms)} · ${clock(x.start)}–${clock(x.end)} · ${x.why}` : [x.name, x.status, spanDur(x.ms), x.wait && `waited: ${x.wait}`, x.start && `${clock(x.start)}–${clock(x.end)}`].filter(Boolean).join(' · ');
+  const weight = Math.max(tot.elapsed, 1) / 80;
+  const bigGaps = spans.filter(x => x.gap && x.ms >= 5 * 60_000);
+  return el('div', { class: 'timeline', title: 'Click the card for every stage with its start and end times.' },
+    el('span', { class: 'tl-bar' }, spans.map(x => el('span', { class: x.gap ? `tl-seg gap${x.you ? ' you' : ''}` : `tl-seg ${STAGE_CLS[x.status] ?? ''}`, style: `flex-grow: ${Math.max(x.ms, weight)}`, title: tip(x) }))),
+    el('span', { class: 'muted small' }, label),
+    el('span', { class: 'muted small' }, split),
+    bigGaps.map(g => el('span', { class: `small tl-gap${g.you ? ' you' : ''}` }, el('b', {}, spanDur(g.ms)), ` gap ${clock(g.start)}–${clock(g.end)}: ${g.why}`)));
 }
 // Package builds on the lines the ticket's PRs merged into (Jenkins statuses on the merge commits).
 const LB_STATE = { SUCCESS: ['green', 'passed'], FAILURE: ['red', 'failed'], ERROR: ['red', 'error'], PENDING: ['blue', 'running'] };
@@ -678,6 +704,10 @@ function myReview(pr) {
 }
 const reviewedAtHead = r => { const m = myReview(r.pr); return !!m && !!r.head && m.sha === r.head; };
 const dismissed = r => r.myLast?.state === 'DISMISSED' && !reviewedAtHead(r);
+// The author answered (comment or thread reply) after my latest review, even without a new commit.
+const replied = r => { const at = myReview(r.pr)?.at || r.myLast?.at; return !!at && !!r.authorAt && r.authorAt > at; };
+const involved = r => r.involved !== false;
+const needsMyReview = r => involved(r) && !r.enough && (!reviewedAtHead(r) || replied(r));
 const reviewing = pr => (S.sessions || []).find(s => s.live && s.subject === `review:${pr}`);
 
 // Compact row parts: short login, ticket key, repo, age, and small chips instead of long " · " lines.
@@ -747,15 +777,17 @@ function prFixBanner(d) {
 }
 function renderPrs(d) {
   prFixBanner(d);
-  const reviewedN = (S.requests?.items || []).filter(reviewedAtHead).length;
+  const reqs = S.requests?.items || [];
+  const reviewedN = reqs.filter(r => involved(r) && reviewedAtHead(r) && !replied(r)).length;
   const tabs = [['review', 'To review', d.toReview.length], ['reviewed', 'Reviewed by me', reviewedN], ['mine', 'Mine', d.prsMine.length],
+    ['all', 'All open', reqs.filter(r => !involved(r)).length],
     ['history', 'Auto-review history', (S.reviews?.items?.reviewed || []).length]];
   fill('prs-tabs', tabs.map(([id, label, n]) =>
     el('button', { type: 'button', role: 'tab', class: `tab${prTab === id ? ' on' : ''}`, 'data-tab': id, 'aria-selected': String(prTab === id) },
       label, el('span', { class: 'n' }, String(n)))));
   if (prTab === 'mine') renderMine();
   else if (prTab === 'history') renderReviews(d);
-  else renderToReview(prTab === 'reviewed');
+  else renderToReview(prTab);
 }
 
 // Live progress of a running session: phase, step count, current action, elapsed time.
@@ -776,20 +808,21 @@ const PR_STATE = {
   reviewing: ['blue pulse', 'Reviewing now'], failed: ['red pulse', 'Last review run failed'],
   changes: ['red', 'I requested changes'], comment: ['blue', 'I commented'], approved: ['green', 'Approved'],
   enough: ['green', 'Enough approvals'], stale: ['amber', 'New commits since my review'], todo: ['amber', 'Needs my review'],
-  dismissed: ['amber', 'My review was dismissed by new commits'],
+  dismissed: ['amber', 'My review was dismissed by new commits'], replied: ['amber', 'The author replied after my review'],
 };
 function prState(r) {
   if (reviewing(r.pr)) return 'reviewing';
   const last = (S.sessions || []).find(s => s.subject === `review:${r.pr}`);
   if (last?.status === 'failed') return 'failed';
   const mine = myReview(r.pr);
+  if (mine && replied(r) && !r.enough) return 'replied';
   if (mine && reviewedAtHead(r)) return mine.verdict === 'REQUEST_CHANGES' ? 'changes' : mine.verdict === 'APPROVE' ? 'approved' : 'comment';
   if (r.enough) return 'enough';
   if (dismissed(r)) return 'dismissed';
   return mine ? 'stale' : 'todo';
 }
 
-function renderToReview(showReviewed) {
+function renderToReview(tab) {
   const sec = S.requests;
   if (!sec) return fill('prs-list', skeleton(3));
   const need = S.reviewApprovalsEnough || 2;
@@ -822,16 +855,18 @@ function renderToReview(showReviewed) {
           chip(`${r.devApprovals}/${need} approvals`, r.enough ? 'green' : r.devApprovals ? 'blue' : '', approvals),
           r.changesBy.length ? chip(`changes: ${r.changesBy.map(who).join(', ')}`, 'red', `Changes requested by ${r.changesBy.join(', ')}`) : null,
           r.commentedBy?.length ? chip(`${plural(r.commentedBy.length, 'comment')}`, '', `Commented by ${r.commentedBy.join(', ')} (not an approval)`) : null,
+          replied(r) ? chip(`${who(r.author)} replied ${ago(r.authorAt)}`, 'amber', `The author commented after your review of ${fmt(myReview(r.pr)?.at || r.myLast?.at)}`) : null,
           dismissed(r) ? chip('my review dismissed', 'amber', `My review of ${fmt(r.myLast.at)} was dismissed when new commits were pushed`)
             : mine && !atHead ? chip(`my ${vLabel} · older commit`, 'amber') : null,
           el('span', { class: `muted small${age >= 14 ? ' old' : ''}`, title: `${opened(r.createdAt)}\nUpdated ${fmt(r.updatedAt)}` }, `${age} d old · active ${ago(r.updatedAt)}`)),
         busy ? progress(busy) : null),
       el('div', { class: 'side-col' }, mine && atHead ? pill(vLabel, vCls) : null, side));
   };
-  const items = sec.items.filter(r => prMatch(r.pr, r.title, r.author, r.authorName, r.base, r.branch));
-  const open = items.filter(r => !r.enough && !reviewedAtHead(r));
+  const all = sec.items.filter(r => prMatch(r.pr, r.title, r.author, r.authorName, r.base, r.branch));
+  const items = all.filter(involved);
+  const open = items.filter(needsMyReview);
   const outdated = open.filter(r => myReview(r.pr) || dismissed(r)), fresh = open.filter(r => !outdated.includes(r));
-  const reviewed = items.filter(r => reviewedAtHead(r));
+  const reviewed = items.filter(r => reviewedAtHead(r) && !replied(r));
   const done = items.filter(r => r.enough && !reviewedAtHead(r));
   const lastRun = pr => (S.sessions || []).find(s => s.subject === `review:${pr}` && !s.live);
   const finishedRow = r => {
@@ -845,8 +880,16 @@ function renderToReview(showReviewed) {
       el('div', { class: 'side-col' }, m.url ? el('a', { href: m.url, class: 'small' }, 'open') : null,
         run ? el('button', { type: 'button', class: 'ghost sm', 'data-log': run.id, 'data-goto': 'sessions' }, 'Log') : null, pill(label, cls)));
   };
-  const bar = repoBar(sec.items.map(r => r.pr));
-  if (showReviewed) return fill('prs-list', errLine(sec), bar,
+  if (tab === 'all') {
+    const others = all.filter(r => !involved(r));
+    return fill('prs-list', errLine(sec), sec.allError ? el('div', { class: 'err' }, `${sec.allError} · retried at the next refresh`) : null,
+      repoBar(sec.items.filter(r => !involved(r)).map(r => r.pr)),
+      el('div', { class: 'muted small' }, 'Open PRs by others where you are not requested and have not reviewed. Review now still works on any of them.'),
+      others.length ? others.map(row) : empty(prQuery || prRepo ? 'No match.' : 'No other open pull requests.'),
+      el('div', { class: 'muted small' }, `As of ${ago(sec.at)}`));
+  }
+  const bar = repoBar(items.map(r => r.pr));
+  if (tab === 'reviewed') return fill('prs-list', errLine(sec), bar,
     el('div', { class: 'muted small' }, 'PRs I reviewed at their current head commit. A new push moves a PR back to To review.'),
     reviewed.length ? reviewed.map(finishedRow) : empty(prQuery ? 'No match.' : 'No finished reviews on the current heads.'),
     el('div', { class: 'muted small' }, `As of ${ago(sec.at)}`));
@@ -856,7 +899,7 @@ function renderToReview(showReviewed) {
     el('div', { class: 'muted small' }, `Rule: ${need} developer approvals are enough; those PRs need no more review.`,
       S.reviewLock?.held ? ` Running: ${S.reviewLock.count || 1} of 3 (${S.reviewLock.target || 'a scheduled run'}); more requests wait in the queue.` : ' Up to 3 reviews run at once.'),
     // Reviewed before, but the author pushed since (or GitHub dismissed it): your review is on an older commit.
-    outdated.length ? [el('div', { class: 'sub-head', title: 'You reviewed these, then the author pushed new commits. Your verdict stays on GitHub but is on an older commit.' },
+    outdated.length ? [el('div', { class: 'sub-head', title: 'You reviewed these, then the author pushed new commits or replied. Your verdict stays on GitHub.' },
       'Changed since your review', pill(String(outdated.length), 'amber')), outdated.map(row)] : null,
     el('div', { class: 'sub-head' }, 'Not reviewed by you yet', pill(String(fresh.length), fresh.length ? 'amber' : '')),
     fresh.length ? fresh.map(row) : empty(prQuery ? 'No match.' : 'Nothing to review.'),
@@ -1799,22 +1842,29 @@ function vmCheckpoints(h) {
       el('td', { class: 'mono' }, fmt(c.created)), el('td', { class: 'muted' }, c.parent || '—')))))];
 }
 
+const spansOf = run => stageSpans(run.rows.map(r => ({ ...r, name: String(r.stage ?? '').replace(/Â§/g, '§'), wait: /[a-z]/i.test(String(r.waitReason ?? '')) ? String(r.waitReason).trim() : undefined })));
 function progressTab(d) {
   if (!d.runs.length) return empty('No stage timing recorded yet.');
   const table = run => el('table', { class: 'stages' },
     el('thead', {}, el('tr', {}, ['Stage', 'Start', 'End', 'Took', 'Status'].map(h => el('th', {}, h)))),
-    el('tbody', {}, run.rows.map(r => {
+    el('tbody', {}, spansOf(run).map(r => {
+      if (r.gap) return el('tr', { class: `gap${r.you ? ' you' : ''}` },
+        el('td', {}, el('span', { class: `dot ${r.you ? 'amber' : ''}` }), r.you ? 'Waiting for you' : 'Not clocked', el('div', { class: 'muted small' }, r.why)),
+        el('td', { class: 'mono' }, clock(r.start)), el('td', { class: 'mono' }, clock(r.end)), el('td', {}, spanDur(r.ms)), el('td', {}, pill('gap', r.you ? 'amber' : '')));
       const open = r.status === 'OPEN';
       return el('tr', { class: open ? 'open' : r.status === 'FAIL' ? 'fail' : '' },
         el('td', {}, open ? el('span', { class: 'dot green pulse' }) : null, r.stage),
         el('td', { class: 'mono' }, clock(r.start)), el('td', { class: 'mono' }, open ? '…' : clock(r.end)),
-        el('td', {}, open ? `${mins(r.start)} so far` : r.execMin != null ? `${r.execMin} min${r.waitMin ? ` + wait ${r.waitMin}` : ''}` : ''),
-        el('td', {}, pill(r.status || '?', open ? 'blue' : r.status === 'PASS' ? 'green' : r.status === 'FAIL' ? 'red' : '')));
+        el('td', {}, open ? `${mins(r.start)} so far` : `${spanDur(r.ms)}${r.waitMin ? ` (${r.waitMin} min of it waiting${r.wait ? ` on ${r.wait}` : ''})` : ''}`),
+        el('td', {}, pill(r.status || '?', open ? 'blue' : STAGE_CLS[r.status] ?? ''), r.status === 'BLOCKED' && r.wait ? el('div', { class: 'muted small' }, r.wait) : null));
     })));
   const [cur, ...old] = d.runs;
-  const total = cur.rows.reduce((s, r) => s + (r.execMin || 0), 0);
+  const tot = spanTotals(spansOf(cur));
   return [
-    el('div', { class: 'muted small' }, `Run ${cur.id || ''} · ${cur.mode || 'start'} · started ${fmt(cur.started)} · ${mins(cur.started)} elapsed · ${total} min in closed stages`),
+    el('div', { class: 'muted small' }, `Run ${cur.id || ''} · ${cur.mode || 'start'} · started ${fmt(cur.started)}`),
+    el('div', { class: 'small' }, el('b', {}, `${spanDur(tot.elapsed)} elapsed`), ` = ${spanDur(tot.work)} in stages`,
+      tot.you ? ` + ${spanDur(tot.you)} waiting for you` : '', tot.idle ? ` + ${spanDur(tot.idle)} not clocked` : ''),
+    el('div', { class: 'muted small' }, 'A gap is time between two stages. After a stage that stopped for a decision (BLOCKED) it is your wait; otherwise no stage was clocked: the session wrote notes or the audit, waited on an agent, or sat idle.'),
     table(cur),
     old.length ? el('details', { class: 'fold' }, el('summary', {}, icon('chevron'), `${old.length} earlier run${old.length > 1 ? 's' : ''}`),
       ...old.flatMap(r => [el('div', { class: 'muted small' }, `Run ${r.id || ''} · ${r.mode || 'start'} · ${fmt(r.started)}`), table(r)])) : null,

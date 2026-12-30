@@ -31,6 +31,8 @@ export interface Config {
   reviewApprovalsEnough: number;
   /** "owner/team-slug" whose members count as developers; set in config.local.json. */
   devTeam?: string;
+  /** Org whose other open PRs the All open tab lists; defaults to the devTeam org. */
+  reviewOrg?: string;
   /** Hyper-V host of the lab VMs, for the read-only checkpoint list; set in config.local.json. */
   hyperVHost?: string;
   /** Claude Code's per-PID session status files; defaults to ~/.claude/sessions. */
