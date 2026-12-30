@@ -53,8 +53,8 @@ export class SessionHost extends EventEmitter {
       if (s.status === 'working' || s.status === 'permission') {
         s.status = 'stopped'; s.pending = null; s.message = 'Stopped when the cockpit restarted. Send a message to resume.';
       }
-      // A session that waited before ask was recorded: read it from its last finished turn.
-      if (s.status === 'waiting' && !s.ask) {
+      // Re-read what a waiting session asks from its last finished turn, so a rule change applies to it too.
+      if (s.status === 'waiting') {
         const last = this.readLog(s.id, 200).filter(l => l.kind === 'result').pop();
         if (last) s.ask = askKind(last.text.replace(/^Turn finished: /, ''));
       }
@@ -242,7 +242,9 @@ export function askKind(text: string): AskKind {
   const tail = text.trim().slice(-700);
   if (/\byes to all\b/i.test(tail)) return 'yesall';
   if (/\b(either|which (one|of)|or (start|draft|do|run|post|leave|skip|keep)\b)|give the numbers|pick (one|a)\b/i.test(tail)) return 'choice';
-  if (/\?\s*(\*\*)?\s*$|\?\s*\n/.test(tail) || /\b(reply|answer|say) ["'*]?yes\b|\b(go ahead|proceed|confirm)\b/i.test(tail)) return 'yesno';
+  // A question in the last lines, or an explicit "reply yes"; a word like "confirm" in a to-do list is not a question.
+  const lastLines = tail.split('\n').filter(l => l.trim()).slice(-3).join('\n');
+  if (/\?[*_`)\s]*$/m.test(lastLines) || /\b(reply|answer|say) ["'*]?yes\b/i.test(tail)) return 'yesno';
   return 'open';
 }
 const firstLine = (t: string) => t.trim().split('\n')[0].slice(0, 200);

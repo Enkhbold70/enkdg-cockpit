@@ -86,3 +86,9 @@ test('askKind offers Yes/No only for a plain yes/no question', async () => {
   assert.equal(askKind('1. Post?\n2. Request review?\n\nReply "yes to all" or give the numbers.'), 'yesall');
   assert.equal(askKind('Done. The PR is merged.'), 'open');
 });
+
+test('askKind does not read a to-do list as a question', async () => {
+  const { askKind } = await import('../server/sessions.ts');
+  assert.equal(askKind('Before publishing:\n- **Ops** should confirm both upgrade notes.\n- **#66 must be merged** first.'), 'open');
+  assert.equal(askKind('Draft:\n> text\n\n**Post it on #66?**'), 'yesno');
+});
