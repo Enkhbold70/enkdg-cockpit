@@ -1079,10 +1079,18 @@ function renderSessions(d) {
 // Log lines per session, kept so a redraw shows them at once instead of "Loading…" (that swap made the list blink).
 const logCache = new Map();
 const logLines = lines => lines.slice(-80).map(l => el('div', { class: `ll ${l.kind}` }, el('span', { class: 'muted' }, fmt(l.at), ' '), l.text));
+// Where the reader left each log, recorded as they scroll; a redraw builds a new box, so it is put back from here.
+const logScroll = new Map();
+document.addEventListener('scroll', e => {
+  const b = e.target;
+  if (b?.classList?.contains('log') && b.id?.startsWith('log-'))
+    logScroll.set(b.id.slice(4), { top: b.scrollTop, atBottom: b.scrollHeight - b.scrollTop - b.clientHeight < 30 });
+}, true);
+const placeLog = (box, id) => { const p = logScroll.get(id); box.scrollTop = !p || p.atBottom ? box.scrollHeight : p.top; };
 function logBox(id) {
   const c = logCache.get(id);
   const box = el('div', { class: 'log', id: `log-${id}` }, c ? logLines(c.lines) : el('div', { class: 'muted small' }, 'Loading…'));
-  if (c) requestAnimationFrame(() => { box.scrollTop = c.atBottom === false ? c.scroll : box.scrollHeight; });
+  if (c) requestAnimationFrame(() => placeLog(box, id));
   return box;
 }
 async function loadLog(id) {
@@ -1091,13 +1099,12 @@ async function loadLog(id) {
     const box = $(`log-${id}`);
     if (!box || !Array.isArray(lines)) return;
     const key = JSON.stringify(lines.slice(-80)), prev = logCache.get(id);
-    // Remember where the reader was; follow the end only when they were already there.
-    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
-    logCache.set(id, { lines, key, atBottom, scroll: box.scrollTop });
+    logCache.set(id, { lines, key });
     if (prev?.key === key && box.querySelector('.ll')) return;
     if (selectingIn(`log-${id}`)) return;
     box.replaceChildren(...logLines(lines));
-    box.scrollTop = atBottom || !prev ? box.scrollHeight : prev.scroll;
+    // Follow the end only when the reader was already there (or has not scrolled yet).
+    placeLog(box, id);
   } catch { /* the next render retries */ }
 }
 // Copy the newest reply of a session (the last text line), whole, without selecting it by hand.
