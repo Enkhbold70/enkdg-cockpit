@@ -336,6 +336,9 @@ export function readReviewQueue(cfg: Config): Section<ReviewQueueView> {
 // ---------------------------------------------------------------- open review requests with their approvals
 export interface ReviewRequest {
   pr: string; repo: string; number: number; title: string; url: string; author: string; head: string; createdAt: string; updatedAt: string;
+  authorName?: string; base?: string; branch?: string; additions?: number; deletions?: number; files?: number;
+  /** Combined check state of the head commit (SUCCESS, FAILURE, ERROR, PENDING, EXPECTED), null when none ran. */
+  ci?: string | null; conflict?: boolean;
   approvedBy: string[]; changesBy: string[]; commentedBy: string[]; devApprovals: number; enough: boolean;
   /** My latest review on GitHub, dismissed ones included (a push dismisses stale approvals). */
   myLast?: { state: string; at: string; commit: string };
@@ -343,7 +346,9 @@ export interface ReviewRequest {
 
 const REQUESTS_QUERY = `query($q: String!) { viewer { login }
   search(query: $q, type: ISSUE, first: 50) { nodes { ... on PullRequest {
-    number title url isDraft headRefOid createdAt updatedAt author { login } repository { name owner { login } }
+    number title url isDraft headRefOid headRefName baseRefName additions deletions changedFiles mergeable createdAt updatedAt
+    author { login ... on User { name } } repository { name owner { login } }
+    commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
     latestOpinionatedReviews(first: 50) { nodes { state author { login } } }
     reviews(last: 100) { nodes { state submittedAt author { login } commit { oid } } } } } } }`;
 
@@ -401,6 +406,9 @@ export async function readReviewRequests(cfg: Config): Promise<Section<ReviewReq
         title: n.title, url: n.url, author, head: n.headRefOid, createdAt: n.createdAt, updatedAt: n.updatedAt,
         approvedBy, changesBy: by('CHANGES_REQUESTED'), commentedBy, devApprovals, enough: devApprovals >= cfg.reviewApprovalsEnough,
         myLast: my ? { state: my.state, at: my.submittedAt, commit: my.commit?.oid ?? '' } : undefined,
+        authorName: n.author?.name || undefined, base: n.baseRefName, branch: n.headRefName,
+        additions: n.additions, deletions: n.deletions, files: n.changedFiles,
+        ci: n.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null, conflict: n.mergeable === 'CONFLICTING',
       });
     }
     items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));

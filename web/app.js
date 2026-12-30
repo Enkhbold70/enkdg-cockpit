@@ -470,11 +470,28 @@ const repoOf = pr => String(pr).split('#')[0].replace(/^rp-(dev-)?/, '');
 const days = iso => (iso ? Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 86_400_000)) : null);
 const chip = (text, cls = '', title) => el('span', { class: `chip ${cls}`, title }, text);
 const meta = (...k) => el('div', { class: 'meta' }, k.flat().filter(x => x != null && x !== false && x !== ''));
-const prTitle = (pr, url, title) => {
-  const t = ticketIn(title), text = String(title || '').replace(/^RPI-\d+\s*[-:]?\s*/i, '');
+const prTitle = (pr, url, title, branch) => {
+  const t = ticketIn(title) || ticketIn(branch), text = String(title || '').replace(/^RPI-\d+\s*[-:]?\s*/i, '');
   return el('div', { class: 'title', title: title || '' }, url ? el('a', { href: url }, pr) : pr, ' ',
-    t ? chip(t, 'ticket') : null, ' ', text && text !== t ? text : '');
+    t ? chip(t, 'ticket') : null, ' ', text && text !== t ? text : el('span', { class: 'muted' }, branch ? `branch ${branch}` : '(no title)'));
 };
+// Row chips shared by the review lists: base line, CI, conflict, size, author.
+const baseChip = b => b ? chip(b.replace(/^Release\//, 'R/'), 'base', `Base branch ${b}`) : null;
+const CI_CHIP = { SUCCESS: ['CI green', 'green'], FAILURE: ['CI red', 'red'], ERROR: ['CI error', 'red'], PENDING: ['CI running', 'blue'], EXPECTED: ['CI waiting', 'blue'] };
+const ciChip = s => { const c = CI_CHIP[s]; return c ? chip(c[0], c[1], 'Checks on the head commit') : null; };
+function sizeChip(r) {
+  if (r.additions == null) return null;
+  const n = r.additions + r.deletions, [cls, word] = n >= 400 ? ['red', 'large'] : n >= 100 ? ['amber', 'medium'] : ['', 'small'];
+  return chip(`+${r.additions} −${r.deletions} · ${plural(r.files, 'file')}`, cls, `${word} change: ${n} lines in ${plural(r.files, 'file')}`);
+}
+const authorChip = r => chip(r.authorName || who(r.author), 'who', r.author);
+// Open PRs of the same ticket elsewhere (one per repo or line): they usually land together.
+function twinsChip(r, all) {
+  const k = ticketIn(r.title) || ticketIn(r.branch);
+  // Without a ticket key (e.g. RPI-Q3-2.5.6-QA) the same title in another repo is the twin.
+  const twins = all.filter(x => x.pr !== r.pr && (k ? (ticketIn(x.title) || ticketIn(x.branch)) === k : x.title === r.title));
+  return twins.length ? chip(`+${plural(twins.length, 'twin')}`, 'blue', `Same ticket: ${twins.map(x => `${x.pr}${x.base ? ` → ${x.base}` : ''}`).join(', ')}`) : null;
+}
 // Repo filter chips above each PR list.
 let prRepo = '';
 function repoBar(prs) {
@@ -564,18 +581,19 @@ function renderToReview(showReviewed) {
     const age = days(r.createdAt);
     return el('div', { class: 'item', title: stateLabel }, el('span', { class: `dot ${dotCls}`, title: stateLabel, 'aria-label': stateLabel }),
       el('div', { class: 'main-col' },
-        prTitle(r.pr, r.url, r.title),
-        meta(chip(who(r.author), 'who', r.author),
+        prTitle(r.pr, r.url, r.title, r.branch),
+        meta(baseChip(r.base), authorChip(r), sizeChip(r), ciChip(r.ci), r.conflict ? chip('conflict', 'red', 'Not mergeable: the base moved') : null,
+          twinsChip(r, sec.items),
           chip(`${r.devApprovals}/${need} approvals`, r.enough ? 'green' : r.devApprovals ? 'blue' : '', approvals),
           r.changesBy.length ? chip(`changes: ${r.changesBy.map(who).join(', ')}`, 'red', `Changes requested by ${r.changesBy.join(', ')}`) : null,
           r.commentedBy?.length ? chip(`${plural(r.commentedBy.length, 'comment')}`, '', `Commented by ${r.commentedBy.join(', ')} (not an approval)`) : null,
           dismissed(r) ? chip('my review dismissed', 'amber', `My review of ${fmt(r.myLast.at)} was dismissed when new commits were pushed`)
             : mine && !atHead ? chip(`my ${vLabel} · older commit`, 'amber') : null,
-          el('span', { class: `muted small${age >= 14 ? ' old' : ''}`, title: opened(r.createdAt) }, `opened ${age} d ago · updated ${ago(r.updatedAt)}`)),
+          el('span', { class: `muted small${age >= 14 ? ' old' : ''}`, title: `${opened(r.createdAt)}\nUpdated ${fmt(r.updatedAt)}` }, `${age} d old · active ${ago(r.updatedAt)}`)),
         busy ? progress(busy) : null),
       el('div', { class: 'side-col' }, mine && atHead ? pill(vLabel, vCls) : null, side));
   };
-  const items = sec.items.filter(r => prMatch(r.pr, r.title, r.author));
+  const items = sec.items.filter(r => prMatch(r.pr, r.title, r.author, r.authorName, r.base, r.branch));
   const open = items.filter(r => !r.enough && !reviewedAtHead(r));
   const reviewed = items.filter(r => reviewedAtHead(r));
   const done = items.filter(r => r.enough && !reviewedAtHead(r));
@@ -584,8 +602,8 @@ function renderToReview(showReviewed) {
     const m = myReview(r.pr), [label, cls] = VERDICT[m.verdict] || [m.verdict, ''], run = lastRun(r.pr);
     return el('div', { class: 'item' }, el('span', { class: `dot ${PR_STATE[prState(r)][0]}` }),
       el('div', { class: 'main-col' },
-        prTitle(r.pr, r.url, r.title),
-        meta(chip(who(r.author), 'who', r.author), chip(`${r.devApprovals}/${need} approvals`, r.enough ? 'green' : r.devApprovals ? 'blue' : ''),
+        prTitle(r.pr, r.url, r.title, r.branch),
+        meta(baseChip(r.base), authorChip(r), sizeChip(r), ciChip(r.ci), chip(`${r.devApprovals}/${need} approvals`, r.enough ? 'green' : r.devApprovals ? 'blue' : ''),
           el('span', { class: 'muted small' }, [`head ${r.head.slice(0, 8)}`, m.at ? `reviewed ${ago(m.at)}` : run && `reviewed ${ago(run.updatedAt)}`,
             run?.costUsd && `$${run.costUsd.toFixed(2)}`].filter(Boolean).join(' · ')))),
       el('div', { class: 'side-col' }, m.url ? el('a', { href: m.url, class: 'small' }, 'open') : null,
@@ -634,7 +652,7 @@ function renderMine() {
       el('div', { class: 'main-col' },
         prTitle(p.PR, p.Url, p.Title),
         el('div', { class: `need ${groupOf(p) === 'YOU' ? 'me' : ''}`, title: p.Detail || '' }, p.Needed || p.Next || p.Action || ''),
-        meta(p.Base ? chip(p.Base) : null,
+        meta(baseChip(p.Base),
           p.CI ? chip(`CI ${p.CI}`, p.CI === 'green' ? 'green' : p.CI === 'red' ? 'red' : 'blue') : null,
           p.Approvals ? chip(`approved: ${String(p.Approvals).split(/[,;]\s*/).map(who).join(', ')}`, 'green', p.Approvals) : null,
           p.IdleDays != null ? el('span', { class: `muted small${p.IdleDays >= 7 ? ' old' : ''}` }, `idle ${p.IdleDays} d`) : null)));

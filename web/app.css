@@ -431,3 +431,6 @@ mark { background: color-mix(in srgb, var(--amber) 30%, transparent); color: inh
 .lab-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .lab-run .sub.mono { font-size: 12px; word-break: break-all; }
 .lab-run pre.log { max-height: 320px; overflow: auto; margin-top: 6px; }
+
+/* PR rows: base line chip */
+.chip.base { background: transparent; border: 1px solid var(--line); font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
