@@ -585,15 +585,20 @@ const prMatch = (...fields) => {
   return prQuery.split(/\s+/).every(w => hay.includes(w));
 };
 
-// A live /pr-status fix session shows above the tabs, whichever tab is open.
+// The /pr-status fix session that still matters: running, or waiting for my reply (the same rule as "Needs me",
+// so a session whose process ended with a cockpit restart still shows; Reply resumes it).
+const prFixSession = () => (S.sessions || []).find(x => x.kind === 'pr-fix' && (x.live || x.status === 'permission'
+  || (x.status === 'waiting' && Date.now() - Date.parse(x.updatedAt) < 86400_000)));
+// It shows above the tabs, whichever tab is open.
 function prFixBanner(d) {
-  const s = (S.sessions || []).find(x => x.kind === 'pr-fix' && x.live);
+  const s = prFixSession();
   if (!s) return fill('prs-banner');
   const ask = ['waiting', 'permission'].includes(s.status);
   fill('prs-banner', el('div', { class: `toolbar fix-banner${ask ? ' ask' : ''}` },
     dot(ask ? 'amber' : 'blue pulse'),
-    el('span', { class: 't' }, el('b', {}, 'pr-status fix'), ` · ${s.status === 'permission' ? 'asks your permission' : ask ? 'waiting for your reply' : 'working'} · started ${ago(s.createdAt)}`,
-      d.prsMe.length ? null : el('span', { class: 'muted' }, ' · no PR waits on you now, so you can stop it')),
+    el('span', { class: 't' }, el('b', {}, 'pr-status fix'), ` · ${s.status === 'permission' ? 'asks your permission' : ask ? 'waiting for your reply' : 'working'} · last activity ${ago(s.updatedAt)}`,
+      !s.live && ask ? el('span', { class: 'muted' }, ' · paused by a cockpit restart; Reply resumes it') : null,
+      ask ? el('span', { class: 'muted' }, ' · its last message asks which drafts to post; open it to read them') : null),
     el('button', { type: 'button', class: `${ask ? 'primary' : 'ghost'} sm`, 'data-log': s.id, 'data-goto': 'sessions' }, ask ? 'Reply' : 'Open'),
     el('button', { type: 'button', class: 'ghost sm danger', 'data-cmd': 'session.stop', 'data-id': s.id, 'data-confirm': 'Stop the pr-status fix session?' }, 'Stop')));
 }
@@ -721,7 +726,7 @@ function renderMine() {
   const kids = [errLine(sec)];
   // /pr-status fix works the PRs whose move is mine, one at a time, asking before anything goes out.
   const onMe = (sec.items?.mine || []).filter(p => p.WaitingOn === 'me');
-  const fixing = (S.sessions || []).find(s => s.kind === 'pr-fix' && s.live);
+  const fixing = prFixSession();
   // A running fix session shows in the banner above the tabs (prFixBanner).
   if (onMe.length) kids.push(el('div', { class: 'toolbar' },
     el('span', {}, el('b', {}, plural(onMe.length, 'PR')), onMe.length === 1 ? ' waits on you: ' : ' wait on you: ', onMe.map(p => p.PR).join(', ')),
