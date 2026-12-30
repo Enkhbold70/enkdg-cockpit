@@ -23,6 +23,7 @@ const ICONS = {
   moon: ['M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z'],
   stop: ['M7.86 2h8.28L22 7.86v8.28L16.14 22H7.86L2 16.14V7.86z', 'M9 9h6v6H9z'],
   pulse: ['M22 12h-4l-3 9L9 3l-3 9H2'],
+  copy: ['M9 9h11v11H9z', 'M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1'],
 };
 function icon(name) {
   const NS = 'http://www.w3.org/2000/svg', s = document.createElementNS(NS, 'svg');
@@ -789,11 +790,15 @@ async function command(id, params, confirmed) {
   return body;
 }
 $('prs-filter').addEventListener('input', e => { prQuery = e.target.value.trim().toLowerCase(); render(); });
-// "/" focuses the PR search when the Pull requests view is open and no field has focus; Esc clears it.
+// "/" focuses the search field of the open view when no field has focus; Esc clears it.
 document.addEventListener('keydown', e => {
-  const f = $('prs-filter');
-  if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') && f.offsetParent) { e.preventDefault(); f.focus(); }
-  else if (e.key === 'Escape' && document.activeElement === f) { f.value = ''; prQuery = ''; f.blur(); render(); }
+  const a = document.activeElement;
+  if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(a?.tagName || '')) {
+    const f = [...document.querySelectorAll('.search input')].find(x => x.offsetParent);
+    if (f) { e.preventDefault(); f.focus(); }
+  } else if (e.key === 'Escape' && a?.closest?.('.search')) {
+    a.value = ''; a.dispatchEvent(new Event('input')); a.blur();
+  }
 });
 document.querySelector('#drawer .drawer-head .icon-btn').replaceChildren(icon('x'));
 document.addEventListener('click', e => {
@@ -1331,56 +1336,72 @@ function ciTab(c) {
 }
 
 // ---------------------------------------------------------------- settings (read-only)
-let setQuery = '';
+let setQuery = '', setCat = '';
 const openFolds = new Set(['paths', 'cockpit']);
 function fold(id, title, count, body) {
-  const d = el('details', { class: 'fold', 'data-fold': id }, el('summary', {}, icon('chevron'), title, count != null ? pill(String(count)) : null), el('div', { class: 'stack' }, ...[body].flat(3)));
-  if (openFolds.has(id) || setQuery) d.open = true;
+  const d = el('details', { class: 'fold set-fold', 'data-fold': id }, el('summary', {}, icon('chevron'), el('span', { class: 'fold-title' }, title), count != null ? el('span', { class: 'n' }, String(count)) : null),
+    el('div', { class: 'stack' }, ...[body].flat(3)));
+  if (openFolds.has(id) || setQuery || setCat) d.open = true;
   return d;
 }
-const copyBtn = text => el('button', { type: 'button', class: 'ghost sm', 'data-copy': text, title: 'Copy path' }, 'Copy');
+// Search hits shown as <mark> runs; built from text nodes only.
+function hl(text) {
+  const s = String(text ?? '');
+  const words = setQuery ? setQuery.split(/\s+/).filter(Boolean) : [];
+  if (!words.length) return s;
+  const re = new RegExp(`(${words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'ig');
+  return s.split(re).map((part, i) => (i % 2 ? el('mark', {}, part) : part));
+}
+const copyBtn = text => el('button', { type: 'button', class: 'ghost sm icon-only', 'data-copy': text, title: `Copy ${text}`, 'aria-label': 'Copy path' }, icon('copy'));
 function renderSettings() {
   const s = S.settings;
   if (!s) return fill('settings-list', skeleton(4));
   const q = setQuery, hit = (...f) => !q || q.split(/\s+/).every(w => f.filter(Boolean).join(' ').toLowerCase().includes(w));
   const kv = (k, v) => el('div', { class: 'kv' }, el('span', { class: 'muted' }, k), el('span', {}, v));
   const c = s.cockpit;
-  const paths = s.paths.filter(p => hit(p.label, p.value)).map(p => el('div', { class: 'item' }, dot(p.exists ? 'green' : p.note ? 'amber' : 'red'),
-    el('div', { class: 'main-col' }, el('div', { class: 'title' }, p.label), el('div', { class: 'sub mono' }, p.value),
+  const paths = s.paths.filter(p => hit(p.label, p.value)).map(p => el('div', { class: 'item set-item' }, dot(p.exists ? 'green' : p.note ? 'amber' : 'red'),
+    el('div', { class: 'main-col' }, el('div', { class: 'title' }, hl(p.label)), el('div', { class: 'sub mono' }, hl(p.value)),
       p.note || !p.exists ? el('div', { class: 'muted small' }, [!p.exists && 'missing', p.note].filter(Boolean).join(' · ')) : null),
     el('div', { class: 'side-col' }, copyBtn(p.value))));
-  const models = Object.entries(c.models).filter(([k, m]) => hit(k, m.model)).map(([k, m]) => el('div', { class: 'item' },
-    el('div', { class: 'main-col' }, el('div', { class: 'title' }, k), el('div', { class: 'sub mono' },
-      [m.model, m.effort ? `effort ${m.effort}` : 'CLI default effort', m.permissionMode && `permission ${m.permissionMode}`].filter(Boolean).join(' · ')))));
-  const cockpit = [
-    kv('Port', String(c.port)), kv('Time zone', c.timeZone), kv('Live sessions at once', String(c.maxLive)),
-    kv('Approvals that are enough', String(c.reviewApprovalsEnough)), kv('Developer team', c.devTeam || 'not set (config.local.json)'),
-    kv('Relay stale after', `${c.relayStaleMinutes} min`), kv('Ticket idle after', `${c.ticketIdleHours} h`),
-    kv('Refresh (s)', Object.entries(c.refreshSeconds).map(([k, v]) => `${k} ${v}`).join(' · ')),
-    kv('Scheduled tasks', c.scheduledTasks.map(t => t.label || t.task).join(' · ')),
-    kv('Repositories', `${c.repos.length} (${c.repos.filter(r => !r.exists).length} missing)`),
-  ];
+  const models = Object.entries(c.models).filter(([k, m]) => hit(k, m.model, m.permissionMode)).map(([k, m]) => el('div', { class: 'item set-item' },
+    el('div', { class: 'main-col' }, el('div', { class: 'title' }, hl(k)),
+      el('div', { class: 'meta' }, chip(m.model, 'blue'), chip(m.effort ? `effort ${m.effort}` : 'default effort'), m.permissionMode ? chip(`permission ${m.permissionMode}`, 'amber') : null))));
+  const cockpitRows = [
+    ['Port', String(c.port)], ['Time zone', c.timeZone], ['Live sessions at once', String(c.maxLive)],
+    ['Approvals that are enough', String(c.reviewApprovalsEnough)], ['Developer team', c.devTeam || 'not set (config.local.json)'],
+    ['Relay stale after', `${c.relayStaleMinutes} min`], ['Ticket idle after', `${c.ticketIdleHours} h`],
+    ['Refresh (s)', Object.entries(c.refreshSeconds).map(([k, v]) => `${k} ${v}`).join(' · ')],
+    ['Scheduled tasks', c.scheduledTasks.map(t => t.label || t.task).join(' · ')],
+    ['Repositories', `${c.repos.length} (${c.repos.filter(r => !r.exists).length} missing)`],
+  ].filter(([k, v]) => hit(k, v));
+  const cockpit = el('div', { class: 'kv-grid' }, cockpitRows.map(([k, v]) => kv(hl(k), hl(v))));
   const groups = s.groups.map(g => {
     const items = g.items.filter(e => hit(e.name, e.description, e.path, e.model));
-    if (q && !items.length) return null;
-    return fold(g.id, g.label, items.length, [
-      el('div', { class: 'muted small mono' }, g.root, ' ', copyBtn(g.root)),
+    return { id: g.id, label: g.label, count: items.length, node: () => fold(g.id, g.label, items.length, [
+      el('div', { class: 'root-line' }, el('span', { class: 'muted small mono ellipsis' }, g.root), copyBtn(g.root)),
       g.error ? el('div', { class: 'err' }, g.error) : null,
-      items.length ? items.map(e => el('div', { class: 'item', title: e.path },
-        el('div', { class: 'main-col' }, el('div', { class: 'title' }, e.name, e.model ? pill(e.model) : null),
-          e.description ? el('div', { class: 'sub' }, e.description) : null,
-          el('div', { class: 'muted small mono ellipsis' }, e.path)),
-        el('div', { class: 'side-col' }, copyBtn(e.path)))) : empty(g.items.length ? 'No match.' : 'Nothing here.')]);
+      items.length ? el('div', { class: 'set-grid' }, items.map(e => el('div', { class: 'item set-item', title: e.path },
+        el('div', { class: 'main-col' }, el('div', { class: 'title' }, hl(e.name), e.model ? chip(e.model, 'blue') : null),
+          e.description ? el('div', { class: 'sub clamp' }, hl(e.description)) : null,
+          el('div', { class: 'muted small mono ellipsis' }, hl(e.path))),
+        el('div', { class: 'side-col' }, copyBtn(e.path))))) : empty(g.items.length ? 'No match.' : 'Nothing here.')]) };
   });
+  const sections = [
+    { id: 'paths', label: 'Paths', count: paths.length, node: () => fold('paths', 'Paths', paths.length, paths.length ? el('div', { class: 'set-grid' }, paths) : empty('No match.')) },
+    { id: 'cockpit', label: 'Cockpit', count: cockpitRows.length, node: () => fold('cockpit', 'Cockpit', null, cockpitRows.length ? cockpit : empty('No match.')) },
+    { id: 'models', label: 'Models', count: models.length, node: () => fold('models', 'Models', models.length, models.length ? models : empty('No match.')) },
+    ...groups,
+  ];
+  const total = sections.reduce((n, x) => n + x.count, 0);
+  const shown = sections.filter(x => (!setCat || x.id === setCat) && (!q || x.count));
+  const catBtn = (id, label, n) => el('button', { type: 'button', class: `chip filter${setCat === id ? ' on' : ''}`, 'data-set-cat': id }, label, n != null ? el('span', { class: 'n' }, String(n)) : null);
   fill('settings-list', errLine(s),
-    el('div', { class: 'muted small' }, 'Read-only. The cockpit shows these files; edit them in your editor. Files under config\\ are listed by name only.'),
-    fold('paths', 'Paths', paths.length, paths),
-    fold('cockpit', 'Cockpit', null, cockpit),
-    fold('models', 'Models', models.length, models),
-    groups,
-    el('div', { class: 'muted small' }, `As of ${ago(s.at)}`));
+    el('div', { class: 'repo-bar' }, catBtn('', 'All', q ? total : null), sections.map(x => catBtn(x.id, x.label, x.count))),
+    q ? el('div', { class: 'muted small' }, total ? `${plural(total, 'match')} for “${q}”` : `Nothing matches “${q}”.`) : null,
+    shown.map(x => x.node()),
+    el('div', { class: 'muted small' }, `Read-only: edit these files in your editor. Files under config\\ are listed by name only. As of ${ago(s.at)}.`));
 }
-
+document.addEventListener('click', e => { const b = e.target.closest?.('[data-set-cat]'); if (b) { setCat = setCat === b.dataset.setCat ? '' : b.dataset.setCat; render(); } });
 function render() {
   if (!S) return;
   const d = derive();
