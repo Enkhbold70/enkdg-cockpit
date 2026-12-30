@@ -1030,9 +1030,14 @@ function renderSchedules() {
 const STATUS = { working: ['Working', 'blue'], waiting: ['Waiting for you', 'amber'], permission: ['Needs permission', 'red'], stopped: ['Done', ''], failed: ['Failed', 'red'] };
 const openLogs = new Set();
 
+// Text selected in the session list (to copy a reply) must survive the next state update: hold the redraw until it is cleared.
+const selectingIn = id => { const sel = getSelection(); return !!sel && !sel.isCollapsed && !!$(id)?.contains(sel.anchorNode); };
+let sessionsHeld = false;
+document.addEventListener('selectionchange', () => { if (sessionsHeld && !selectingIn('sessions-list')) { sessionsHeld = false; render(); } });
 function renderSessions(d) {
   const list = S.sessions || [];
   $('sessions-count').textContent = `${d.liveSessions.length} running`;
+  if (selectingIn('sessions-list')) { sessionsHeld = true; return; }
   if (!list.length) return fill('sessions-list', empty('No sessions yet. Start one here, or with Review now on a PR.'));
   const focused = document.activeElement?.dataset?.draft;
   const caret = focused ? document.activeElement.selectionEnd : 0;
@@ -1059,8 +1064,9 @@ function renderSessions(d) {
           : ['waiting', 'permission'].includes(s.status) ? el('button', { type: 'button', class: 'ghost sm danger', 'data-cmd': 'session.stop', 'data-id': s.id,
             'data-confirm': `Stop ${s.title}? It is paused; a later message would resume it.` }, 'Stop')
           : el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'session.remove', 'data-id': s.id }, 'Remove'),
-        el('button', { type: 'button', class: 'ghost sm', 'data-log': s.id }, openLogs.has(s.id) ? 'Hide log' : 'Show log')),
-      openLogs.has(s.id) ? el('div', { class: 'log', id: `log-${s.id}` }, el('div', { class: 'muted small' }, 'Loading…')) : null,
+        el('button', { type: 'button', class: 'ghost sm', 'data-log': s.id }, openLogs.has(s.id) ? 'Hide log' : 'Show log'),
+        openLogs.has(s.id) ? el('button', { type: 'button', class: 'ghost sm', 'data-copy-log': s.id, title: 'Copy the last reply of this session' }, 'Copy last reply') : null),
+      openLogs.has(s.id) ? logBox(s.id) : null,
       composer(s));
   }));
   for (const t of document.querySelectorAll('#sessions-list textarea[data-draft]')) {
@@ -1070,15 +1076,39 @@ function renderSessions(d) {
   for (const id of openLogs) loadLog(id);
 }
 
+// Log lines per session, kept so a redraw shows them at once instead of "Loading…" (that swap made the list blink).
+const logCache = new Map();
+const logLines = lines => lines.slice(-80).map(l => el('div', { class: `ll ${l.kind}` }, el('span', { class: 'muted' }, fmt(l.at), ' '), l.text));
+function logBox(id) {
+  const c = logCache.get(id);
+  const box = el('div', { class: 'log', id: `log-${id}` }, c ? logLines(c.lines) : el('div', { class: 'muted small' }, 'Loading…'));
+  if (c) requestAnimationFrame(() => { box.scrollTop = c.atBottom === false ? c.scroll : box.scrollHeight; });
+  return box;
+}
 async function loadLog(id) {
   try {
     const lines = await (await fetch(`/api/sessions/${id}/log`)).json();
     const box = $(`log-${id}`);
     if (!box || !Array.isArray(lines)) return;
-    box.replaceChildren(...lines.slice(-80).map(l => el('div', { class: `ll ${l.kind}` }, el('span', { class: 'muted' }, fmt(l.at), ' '), l.text)));
-    box.scrollTop = box.scrollHeight;
+    const key = JSON.stringify(lines.slice(-80)), prev = logCache.get(id);
+    // Remember where the reader was; follow the end only when they were already there.
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+    logCache.set(id, { lines, key, atBottom, scroll: box.scrollTop });
+    if (prev?.key === key && box.querySelector('.ll')) return;
+    if (selectingIn(`log-${id}`)) return;
+    box.replaceChildren(...logLines(lines));
+    box.scrollTop = atBottom || !prev ? box.scrollHeight : prev.scroll;
   } catch { /* the next render retries */ }
 }
+// Copy the newest reply of a session (the last text line), whole, without selecting it by hand.
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-copy-log]');
+  if (!b) return;
+  const lines = logCache.get(b.dataset.copyLog)?.lines || [];
+  const last = [...lines].reverse().find(l => l.kind === 'text') || lines.at(-1);
+  if (!last) return toast('Nothing to copy yet.', true);
+  try { await navigator.clipboard.writeText(last.text); toast('Last reply copied.'); } catch { toast('Copy failed: the browser blocked the clipboard.', true); }
+});
 
 // ---------------------------------------------------------------- commands
 function toast(text, bad) {
