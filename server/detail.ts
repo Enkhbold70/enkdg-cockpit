@@ -85,6 +85,54 @@ function tailText(file: string, bytes: number): string[] {
   } finally { fs.closeSync(fd); }
 }
 
+export interface JiraEvent { at: string; approx: boolean; text: string; by: string }
+
+const STATUS = '(?:Open|Ready|Failed QA|In Development|In Code Review|Pending QA|In QA|Resolved|Closed)';
+const MOVE = new RegExp(`(${STATUS}) -> (${STATUS})`);
+const READ_BACK = new RegExp(`[Tt]ransition \\d+ "[^"]+": read back (${STATUS})`);
+// Bullets that name a move without making it (a blocked start, the decision asked of the user).
+const NOT_DONE = /^(Not done|No transition|Decision needed|Follow-ups|listJiraIssueTransitions)/i;
+
+/** Jira writes the ticket's audit records (status moves, result and build-note comments), with the time each happened. */
+export function parseJiraEvents(text: string): JiraEvent[] {
+  const out: JiraEvent[] = [];
+  let day = '', base = '', approx = true, by = '/ticket-work';
+  const iso = (hm: string) => day && hm ? `${day}T${hm.length === 5 ? `${hm}:00` : hm}Z` : '';
+  // Join wrapped bullet lines so a bullet is read as one sentence.
+  const bullets: string[] = [];
+  for (const raw of stripBom(text).split(/\r?\n/)) {
+    if (/^\s{2,}\S/.test(raw) && bullets.length && bullets[bullets.length - 1].startsWith('- ')) bullets[bullets.length - 1] += ` ${raw.trim()}`;
+    else bullets.push(raw);
+  }
+  for (const line of bullets) {
+    const run = /^## Run (\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)/.exec(line);
+    if (run) { day = `${run[1]}-${run[2]}-${run[3]}`; base = iso(`${run[4]}:${run[5]}`); by = '/ticket-work'; continue; }
+    if (/^## CI relay/i.test(line)) { by = 'CI handoff'; continue; }
+    if (line.startsWith('#')) { const u = /UTC ~?(\d\d:\d\d)/.exec(line); if (u) base = iso(u[1]); continue; }
+    if (!line.startsWith('- ')) continue;
+    const body = line.slice(2);
+    if (NOT_DONE.test(body)) continue;
+    const stamp = /(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)Z/.exec(body)?.[1], at1 = /\bat (\d\d:\d\d:\d\d)Z/.exec(body)?.[1];
+    approx = !stamp && !at1;
+    const prev = out.at(-1)?.at ?? '';
+    // A section time is only its start; never place an event before the one the audit wrote above it.
+    let at = stamp ? `${stamp}Z` : at1 ? iso(at1) : base;
+    if (approx && prev > at) at = prev;
+    if (!at) continue;
+    const who = /user's account|by the user/i.test(body) ? 'you' : by;
+    const add = (t: string) => out.push({ at, approx, text: t, by: who });
+    const mv = MOVE.exec(body), rb = READ_BACK.exec(body);
+    if (mv) add(`Status ${mv[1]} → ${mv[2]}`);
+    else if (rb) add(`Status → ${rb[1]}`);
+    if (/development-result comment \d+ posted/i.test(body)) add('Development result comment posted');
+    if (/build note comment \d+ posted/i.test(body)) add('Build note comment posted');
+    if (/build note \d+ edited to (\w+)/i.test(body)) add(`Build note updated: ${/build note \d+ edited to (\w+)/i.exec(body)![1]}`);
+    if (/dev(?:elopment)? result \d+ edited with build/i.test(body)) add('Development result updated with the build and installer');
+    if (/Fix Version[^.;]*\b(added|set)\b/i.test(body)) add('Fix Version set');
+  }
+  return out;
+}
+
 export function ticketDetail(cfg: Config, key: string) {
   if (!KEY.test(key)) throw new Error('Bad ticket key.');
   const m = readJson<any>(path.join(cfg.stateDir, 'tickets', `${key}.json`));
@@ -100,6 +148,9 @@ export function ticketDetail(cfg: Config, key: string) {
 
   const auditFile = path.join(cfg.ticketLogs, `${key}.md`);
   const audit = fs.existsSync(auditFile) ? { file: auditFile, updated: fs.statSync(auditFile).mtime.toISOString(), lines: tailLines(auditFile, 80, 64 * 1024).map(fixSection) } : null;
+
+  let jira: JiraEvent[] = [];
+  try { if (audit) jira = parseJiraEvents(fs.readFileSync(auditFile, 'utf8')); } catch { /* the audit tab shows the read error */ }
 
   const q = readJson<any>(path.join(cfg.stateDir, 'ci-queue.json'));
   const ci = [q.value ?? []].flat().find((e: any) => e?.ticket === key) ?? null;
@@ -118,6 +169,6 @@ export function ticketDetail(cfg: Config, key: string) {
     at: new Date().toISOString(), ticket: key,
     manifest: { status: manifest.status, line: manifest.line, vm: manifest.vm, session: manifest.session, created: manifest.created, updated: manifest.updated,
       repos: Object.entries(manifest.repos ?? {}).map(([name, x]: [string, any]) => ({ name, branch: x?.branch, base: x?.base, path: x?.path })) },
-    runs, audit, ci, activity,
+    runs, audit, ci, activity, jira,
   };
 }

@@ -562,6 +562,7 @@ dialog.modal h3 { margin: 0 0 4px; }
 table.stages tr.gap td { background: var(--gray-soft); font-style: italic; }
 table.stages tr.gap.you td { background: var(--amber-soft); }
 table.stages tr.gap .muted.small { font-style: normal; white-space: normal; }
+table.stages tr.jira td { background: color-mix(in srgb, var(--blue) 6%, transparent); }
 .tl-list li.amber .n { color: var(--amber); font-weight: 600; }
 .next.steps.waits { background: var(--amber-soft); border-color: transparent; margin-bottom: 8px; }
 .next.steps.waits ul + ul { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }

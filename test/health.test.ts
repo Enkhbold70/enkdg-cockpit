@@ -65,6 +65,31 @@ test('Failed QA in Jira asks for the next round', () => {
   assert.equal(needs[0].text, 'Failed QA (QA: still blank): start round 2 from its card');
 });
 
+test('the audit yields the Jira writes in order, skipping moves that were only named', async () => {
+  const { parseJiraEvents } = await import('../server/detail.ts');
+  const ev = parseJiraEvents([
+    '## Run 20261230T050215Z (auto)',
+    '### §8.1 BLOCKED (UTC ~05:50)',
+    '- listJiraIssueTransitions RPI-1 (status Failed QA): only id 891 "Repair" -> In Development.',
+    '- Decision needed from the user: approve "Repair"; then resume',
+    '  (In Development -> In Code Review, dev result, push).',
+    '### Resume (UTC 07:49-07:56)',
+    '- Repair: changelog shows Failed QA -> In Development at 07:49:13Z by the user\'s account.',
+    '- Transition 5 "Ready For Review": read back In Code Review.',
+    '- Development-result comment 973118 posted (English).',
+    '## CI relay',
+    '- 2026-12-30T09:13:19Z READY: build note 973123 edited to Ready; Jira In Code Review -> Pending QA (transition 6).',
+  ].join('\n'));
+  assert.deepEqual(ev.map(e => [e.text, e.by, e.approx]), [
+    ['Status Failed QA → In Development', 'you', false],
+    ['Status → In Code Review', '/ticket-work', true],
+    ['Development result comment posted', '/ticket-work', true],
+    ['Status In Code Review → Pending QA', 'CI handoff', false],
+    ['Build note updated: Ready', 'CI handoff', false],
+  ]);
+  assert.equal(ev[1].at, '2026-12-30T07:49:13Z'); // never before the line above it
+});
+
 test('a ticket can wait on another ticket or PR, and the wait can be removed', async () => {
   const { addWait, readWaits, removeWait } = await import('../server/waits.ts');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enkdg-wait-'));

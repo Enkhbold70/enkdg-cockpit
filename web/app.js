@@ -1955,11 +1955,29 @@ function vmCheckpoints(h) {
 }
 
 const spansOf = run => stageSpans(run.rows.map(r => ({ ...r, name: String(r.stage ?? '').replace(/Â§/g, '§'), wait: /[a-z]/i.test(String(r.waitReason ?? '')) ? String(r.waitReason).trim() : undefined })));
+// Stages, gaps and the run's Jira writes in one time order: a Jira row goes before the first span that starts after it.
+function withJira(spans, events) {
+  const ev = [...events], out = [];
+  for (const s of spans) {
+    while (ev.length && Date.parse(ev[0].at) < Date.parse(s.start)) out.push({ jira: true, ...ev.shift() });
+    out.push(s);
+  }
+  return [...out, ...ev.map(e => ({ jira: true, ...e }))];
+}
 function progressTab(d) {
   if (!d.runs.length) return empty('No stage timing recorded yet.');
+  // Each run takes the Jira writes from its start until the next (newer) run started; runs are newest first.
+  const eventsOf = run => {
+    const i = d.runs.indexOf(run), from = Date.parse(run.started), to = i > 0 ? Date.parse(d.runs[i - 1].started) : Infinity;
+    return (d.jira || []).filter(e => { const t = Date.parse(e.at); return t >= from && t < to; });
+  };
   const table = run => el('table', { class: 'stages' },
     el('thead', {}, el('tr', {}, ['Stage', 'Start', 'End', 'Took', 'Status'].map(h => el('th', {}, h)))),
-    el('tbody', {}, spansOf(run).map(r => {
+    el('tbody', {}, withJira(spansOf(run), eventsOf(run)).map(r => {
+      if (r.jira) return el('tr', { class: 'jira' },
+        el('td', {}, el('span', { class: 'dot blue' }), el('b', {}, 'Jira: '), r.text, el('div', { class: 'muted small' }, `by ${r.by}`)),
+        el('td', { class: 'mono', title: r.approx ? 'Approximate: the audit gives only the section start' : null }, `${r.approx ? '~' : ''}${clock(r.at)}`),
+        el('td', {}, ''), el('td', {}, ''), el('td', {}, pill('Jira', 'blue')));
       if (r.gap) return el('tr', { class: `gap${r.you ? ' you' : ''}` },
         el('td', {}, el('span', { class: `dot ${r.you ? 'amber' : ''}` }), r.you ? 'Waiting for you' : 'Not clocked', el('div', { class: 'muted small' }, r.why)),
         el('td', { class: 'mono' }, clock(r.start)), el('td', { class: 'mono' }, clock(r.end)), el('td', {}, spanDur(r.ms)), el('td', {}, pill('gap', r.you ? 'amber' : '')));
