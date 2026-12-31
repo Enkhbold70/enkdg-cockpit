@@ -461,7 +461,7 @@ const REQUESTS_QUERY = `query($q: String!, $after: String) { viewer { login }
     latestOpinionatedReviews(first: 50) { nodes { state author { login } } }
     comments(last: 30) { nodes { createdAt author { login } } }
     reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
-    timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], first: 20) { nodes { ... on ReviewRequestedEvent { requestedReviewer { ... on Team { slug } } } } }
+    timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on Team { slug } ... on User { login } } } } }
     reviews(last: 100) { nodes { state submittedAt author { login } commit { oid } } } } } } }`;
 
 let teamCache: { at: number; members: Set<string> } | null = null;
@@ -495,6 +495,13 @@ async function allPages(cfg: Config, q: string) {
     after = p.endCursor;
   }
   return { data: { viewer, search: { nodes } } };
+}
+
+/** The latest request naming me came after my review and after my last PR comment (a follow-up reply answers it). */
+function rerequestedAfter(n: any, me: string, reviewedAt: string): boolean {
+  const asked = (n.timelineItems?.nodes ?? []).filter((x: any) => x.requestedReviewer?.login === me).map((x: any) => x.createdAt).sort().pop();
+  const answered = [reviewedAt, ...(n.comments?.nodes ?? []).filter((x: any) => x.author?.login === me).map((x: any) => x.createdAt)].sort().pop();
+  return !asked || !answered || asked > answered;
 }
 
 export async function readReviewRequests(cfg: Config): Promise<Section<ReviewRequest[]> & { opened?: Record<string, string>; allError?: string }> {
@@ -544,7 +551,7 @@ export async function readReviewRequests(cfg: Config): Promise<Section<ReviewReq
         authorAt: [...(n.comments?.nodes ?? []).filter((x: any) => x.author?.login === author).map((x: any) => x.createdAt),
           ...(n.reviews?.nodes ?? []).filter((x: any) => x.author?.login === author && x.submittedAt).map((x: any) => x.submittedAt)].sort().pop(),
         involved: i < involved || !!viaTeam, viaTeam,
-        rerequested: !!my && (n.reviewRequests?.nodes ?? []).some((x: any) => x.requestedReviewer?.login === me),
+        rerequested: !!my && (n.reviewRequests?.nodes ?? []).some((x: any) => x.requestedReviewer?.login === me) && rerequestedAfter(n, me, my.submittedAt),
         authorName: n.author?.name || undefined, base: n.baseRefName, branch: n.headRefName,
         additions: n.additions, deletions: n.deletions, files: n.changedFiles,
         ci: n.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null, conflict: n.mergeable === 'CONFLICTING',
