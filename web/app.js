@@ -331,13 +331,13 @@ function runLine(t) {
 // Where the ticket is in its whole life, as five steps: code → CI build → PR review → QA → finished.
 // ok = done, now = in progress (pulses), me = your move, bad = failed, '' = not yet.
 function lifecycle(t, q, running) {
-  const j = jiraOf(t.ticket), open = openPrsOf(t.ticket), merged = S.lines?.items?.[t.ticket] || [];
+  const j = jiraOf(t.ticket), open = openPrsOf(t.ticket), merged = mergedOf(t.ticket);
   const st = t.stage, closed = t.status !== 'active';
   const qaDone = j?.category === 'done', failedQa = j?.status === 'Failed QA';
   const steps = [
     ['Code', q || closed || open.length || merged.length ? ['ok', q ? 'Handed to CI' : 'Done'] : running ? ['now', st?.name ? `Running ${st.name}` : 'Running']
       : st?.status === 'BLOCKED' ? ['me', `Stopped at ${st.name}${st.wait ? `: ${st.wait}` : ''}`] : st ? ['', `Last stage ${st.name}`] : ['', 'Not started']],
-    ['CI build', !q ? (closed ? ['ok', 'Done'] : ['', 'Not in the CI queue']) : ['DONE', 'READY'].includes(q.status) ? ['ok', `Build #${q.package?.number ?? '?'} passed`]
+    ['CI build', !q ? (closed ? ['ok', 'Done'] : merged.length ? mergedBuild(merged) : ['', 'Not in the CI queue']) : ['DONE', 'READY'].includes(q.status) ? ['ok', `Build #${q.package?.number ?? '?'} passed`]
       : ['FAILED', 'RELEASED', 'NO_RUN', 'INSTALLER_MISSING'].includes(q.status) ? ['bad', `CI ${q.status}`] : ['now', `CI ${q.status}`]],
     ['Review', merged.length && !open.length ? ['ok', `Merged ${merged.map(m => m.pr).join(', ')}`]
       : open.some(p => p.WaitingOn === 'me') ? ['me', 'A PR waits on you'] : open.length ? ['now', `${open.map(p => p.PR).join(', ')}: ${open[0].Needed || 'waiting for reviewers'}`]
@@ -350,6 +350,12 @@ function lifecycle(t, q, running) {
   ];
   return el('div', { class: 'life' }, steps.map(([name, [cls, tip]]) =>
     el('span', { class: `life-step ${cls}`, title: `${name}: ${tip}` }, el('span', { class: `dot ${{ ok: 'green', now: 'blue pulse', me: 'amber', bad: 'red' }[cls] ?? ''}` }), name)));
+}
+// The line builds of merged PRs as one step: any failure shows first, then any still open.
+function mergedBuild(merged) {
+  const states = merged.map(m => (m.builds.find(x => /installers/i.test(x.context)) || m.builds[0])?.state);
+  return states.some(s => s && !['SUCCESS', 'PENDING'].includes(s)) ? ['bad', 'A line build failed']
+    : states.every(s => s === 'SUCCESS') ? ['ok', 'Line builds passed'] : ['now', 'Waiting for the line builds'];
 }
 function ticketCard(t, queue) {
   const q = queue.get(t.ticket), running = (!!agentOf(t.ticket) && !agentOf(t.ticket).idle) || !!closingOf(t.ticket);
@@ -412,7 +418,7 @@ function linkDir(key, w) {
 }
 // Links other tickets made to this one (by its key or one of its PRs), seen from this side.
 function linksTo(key) {
-  const mine = new Set([...openPrsOf(key).map(p => p.PR), ...(S.lines?.items?.[key] || []).map(m => m.pr)]);
+  const mine = new Set([...openPrsOf(key).map(p => p.PR), ...mergedOf(key).map(m => m.pr)]);
   return Object.entries(S?.waits?.items || {}).flatMap(([from, list]) => from === key ? []
     : list.filter(w => w.on === key || (w.pr && mine.has(w.pr))).map(w => ({ ...w, from })));
 }
@@ -504,7 +510,7 @@ function timeline(t) {
 // Package builds on the lines the ticket's PRs merged into (Jenkins statuses on the merge commits).
 const LB_STATE = { SUCCESS: ['green', 'passed'], FAILURE: ['red', 'failed'], ERROR: ['red', 'error'], PENDING: ['blue', 'running'] };
 function lineBuilds(key, full) {
-  const prs = (S.lines?.items?.[key] || []).filter(p => /^Release\//.test(p.base) || full);
+  const prs = mergedOf(key).filter(p => /^Release\//.test(p.base) || full);
   if (!prs.length) return null;
   return el('div', { class: 'lines' }, full ? null : el('span', { class: 'muted small' }, 'Line builds'),
     prs.map(p => {
@@ -522,7 +528,8 @@ function nextStep(t, q, running) {
   if (closing) return el('div', { class: 'next' }, closing.hosted
     ? 'Closing: press Answer, read its question and reply in the box. The session ends by itself once Stop-Ticket marks the ticket done.'
     : 'Closing: answer the takeover question in its terminal window. The card leaves this list once Stop-Ticket marks it done.');
-  if (running || t.status !== 'active' || !q) return null;
+  if (running || t.status !== 'active') return null;
+  if (!q) return t.session ? null : handSteps(t);
   const relayLive = relayRunning();
   const mine = prsWaitingOnMe(t.ticket);
   if (mine.length) return el('div', { class: 'next bad' }, `PR waits on you: ${mine.map(p => `${p.PR} (${p.Needed || p.Next})`).join('; ')}. Resume the ticket to answer.`);
@@ -536,18 +543,15 @@ function nextStep(t, q, running) {
 }
 // After the CI handoff: each step with its state, so "Finish run" is never read as "the ticket is finished".
 // ok = done, wait = someone else's move, me = your move, todo = later. Jira comes from the read-only Jira view.
-const openPrsOf = key => (S.prs?.items?.mine || []).filter(p => p.Ticket === key);
+// A ticket opened after its work keeps the branches of the older key; PRs are found under both.
+const prKeys = key => [...new Set([key, ...((S.tickets?.items || []).find(t => t.ticket === key)?.repos || [])
+  .map(r => /^RPI-\d+/i.exec(r.branch || '')?.[0]?.toUpperCase()).filter(Boolean)])];
+const mergedOf = key => prKeys(key).flatMap(k => S.lines?.items?.[k] || []);
+const openPrsOf = key => { const keys = prKeys(key); return (S.prs?.items?.mine || []).filter(p => keys.includes(p.Ticket)); };
 const prsKnown = () => !!S.prs && (!S.prs.error || !!S.prs.dataAt);
-function doneSteps(t, q) {
-  const j = jiraOf(t.ticket), open = openPrsOf(t.ticket), merged = S.lines?.items?.[t.ticket] || [];
-  const step = (state, ...kids) => el('li', { class: state }, ...kids);
-  const ver = q.installer?.version ? String(q.installer.version).trim() : '';
-  const inst = ver ? `installer ${ver}` : 'the installer';
-  const steps = [];
-  steps.push(step('ok', el('div', {}, `Build #${q.package?.number ?? '?'} passed: ${inst}, built from branch ${q.buildBranch || t.ticket} (the PR head). `,
-      el('b', {}, 'This is the build QA installs'), '; Release gets its own build only after the merge.'),
-    q.installer?.path ? el('div', { class: 'path' }, el('code', { title: q.installer.path }, q.installer.path),
-      el('button', { type: 'button', class: 'ghost sm', 'data-copy': q.installer.path, title: 'Copy the installer path' }, icon('copy'), 'Copy')) : null));
+// Open PRs with who moves next, and merged ones with the build of their line.
+function prSteps(t, step) {
+  const open = openPrsOf(t.ticket), merged = mergedOf(t.ticket), steps = [];
   if (!prsKnown()) steps.push(step('wait', !S.prs ? 'Reading PR status from GitHub…' : 'PR status unknown: GitHub could not be read. It shows again once GitHub answers.'));
   else {
     const asOf = S.prs.dataAt ? ` (as of ${fmt(S.prs.dataAt)}; GitHub could not be read since)` : '';
@@ -560,6 +564,34 @@ function doneSteps(t, q) {
     }
     if (!open.length && !merged.length) steps.push(step('ok', `No open PR for ${t.ticket}${asOf}.`));
   }
+  return steps;
+}
+// A ticket registered by hand never enters the CI queue: show its PRs, line builds and Jira, and let you complete it.
+function handSteps(t) {
+  const step = (state, ...kids) => el('li', { class: state }, ...kids);
+  const j = jiraOf(t.ticket), open = openPrsOf(t.ticket), merged = mergedOf(t.ticket), steps = prSteps(t, step);
+  const builds = merged.length ? mergedBuild(merged)[0] : 'ok', qaDone = j?.category === 'done';
+  if (jiraReady()) steps.push(step(qaDone ? 'ok' : 'wait', j?.status ? `Jira is ${j.status}.` : j?.error ? `Jira: ${j.error}.` : S.jira?.error ? 'Jira status is not readable; see the Jira dot in the header.' : 'Reading Jira…'));
+  const left = [!prsKnown() ? 'the PR status is unknown' : open.length ? 'a PR is still open' : '',
+    builds === 'bad' ? 'a line build failed' : builds === 'now' ? 'a line build has not passed yet' : '',
+    !qaDone ? `Jira is ${j?.status || 'not readable here'}` : ''].filter(Boolean);
+  steps.push(step(left.length ? 'todo' : 'me', el('div', {}, el('b', {}, 'Mark completed'), left.length ? ` when you are done with it (now: ${left.join('; ')}).` : ' now: nothing is left open.',
+    el('span', { class: 'muted small' }, ' It only closes the ticket here; Jira, PRs, branches and worktrees are not touched.')),
+    el('button', { type: 'button', class: `${left.length ? 'ghost' : 'primary'} sm`, 'data-cmd': 'ticket.complete', 'data-ticket': t.ticket,
+      'data-confirm': `Mark ${t.ticket} completed in the cockpit?${left.length ? `\n\nNot finished yet: ${left.join('; ')}.` : ''}\n\nRuns Stop-Ticket: the card moves to the closed tickets and any VM lease it holds is released. Jira, PRs, branches and worktrees are not touched.` }, 'Mark completed')));
+  return el('div', { class: 'next steps' }, el('b', {}, 'Next steps'), el('ul', {}, steps));
+}
+function doneSteps(t, q) {
+  const j = jiraOf(t.ticket), open = openPrsOf(t.ticket);
+  const step = (state, ...kids) => el('li', { class: state }, ...kids);
+  const ver = q.installer?.version ? String(q.installer.version).trim() : '';
+  const inst = ver ? `installer ${ver}` : 'the installer';
+  const steps = [];
+  steps.push(step('ok', el('div', {}, `Build #${q.package?.number ?? '?'} passed: ${inst}, built from branch ${q.buildBranch || t.ticket} (the PR head). `,
+      el('b', {}, 'This is the build QA installs'), '; Release gets its own build only after the merge.'),
+    q.installer?.path ? el('div', { class: 'path' }, el('code', { title: q.installer.path }, q.installer.path),
+      el('button', { type: 'button', class: 'ghost sm', 'data-copy': q.installer.path, title: 'Copy the installer path' }, icon('copy'), 'Copy')) : null));
+  steps.push(...prSteps(t, step));
   const round = roundOf(t.ticket);
   if (!jiraReady()) steps.push(step('wait', `QA tests ${inst}. The cockpit cannot read Jira yet: run scripts\\Set-JiraToken.ps1 once, then the QA result shows here.`));
   else if (!j?.status) steps.push(step('wait', j?.error ? `Jira: ${j.error}.` : 'Reading Jira…'));
@@ -613,8 +645,10 @@ function cardActions(t, q, running) {
   if (prsWaitingOnMe(t.ticket).length) { resume.className = 'primary sm'; return [resume]; }
   // The DONE card carries its own buttons in Next steps (Start round, Finish run).
   if (q?.status === 'DONE') return null;
+  // Registered by hand and merged: there is no run to resume; Mark completed is in Next steps.
+  if (!q && !t.session && mergedOf(t.ticket).length && !openPrsOf(t.ticket).length) return null;
   // Never reached CI and idle a day: an abandoned run you may close (the server checks the same).
-  if (!q && (t.idleHours ?? 0) >= 24) return [btn('ghost', { 'data-cmd': 'ticket.close', 'data-ticket': t.ticket,
+  if (!q && t.session && (t.idleHours ?? 0) >= 24) return [btn('ghost', { 'data-cmd': 'ticket.close', 'data-ticket': t.ticket,
     'data-confirm': `Finish ${t.ticket}? It never reached CI and has been idle ${t.idleHours} h.\n\nRuns /tickets finish ${t.ticket} here, under Sessions. It asks for your yes to take over the old session, then runs Stop-Ticket: the ticket is marked done and any VM it names is freed. Unfinished work stays in its worktree and branch; nothing is pushed, and Jira is not touched.\n\nIf the work should go on, press Resume instead.` }, 'Finish run'), resume];
   if (q && !['DONE', 'FAILED', 'RELEASED'].includes(q.status) && !relayRunning()) return [btn('primary', { 'data-cmd': 'relay.launch',
     'data-confirm': 'Open a new terminal window running /ci-relay?\n\nIt finishes every ticket handed to the CI queue (build note, development result, Pending QA). Only one relay may be live; the cockpit refuses if one is.' }, 'Run /ci-relay'), resume];
@@ -666,8 +700,24 @@ function looseCard(a) {
     el('div', { class: 'next' }, what),
     el('div', { class: 'foot' }, el('span', {}, `Findings: TicketLogs\\scratchpad\\${a.key}`)));
 }
+// My unfinished Jira issues that have no ticket file here yet; "Run…" opens the run form with the key filled in.
+function renderAssigned() {
+  const sec = S.assigned, wrap = $('assigned-wrap');
+  wrap.hidden = !sec || sec.setup === false;
+  if (wrap.hidden) return fill('assigned');
+  const here = new Set((S.tickets?.items || []).map(t => t.ticket)), list = (sec.items || []).filter(i => !here.has(i.key));
+  fill('assigned-sum', icon('chevron'), 'Assigned to me in Jira, not started here', pill(sec.error && !sec.dataAt ? '?' : String(list.length)));
+  fill('assigned', errLine(sec), list.length ? list.map(i => el('div', { class: 'item' },
+    el('span', { class: `dot ${i.status === 'Failed QA' ? 'red' : JIRA_CLS[i.category] ?? ''}` }),
+    el('div', { class: 'main-col' },
+      el('div', { class: 'title' }, S.jiraSite ? el('a', { href: `${S.jiraSite}/browse/${i.key}`, class: 'key' }, i.key) : el('b', {}, i.key), ' ', i.summary),
+      el('div', { class: 'sub' }, [i.type, i.fixVersions?.length && `Fix ${i.fixVersions.join(', ')}`, `updated ${ago(i.updated)}`].filter(Boolean).join(' · '))),
+    el('div', { class: 'side-col' }, pill(i.status, i.status === 'Failed QA' ? 'red' : JIRA_CLS[i.category] ?? ''),
+      el('button', { type: 'button', class: 'ghost sm', 'data-run-form': i.key, title: 'Open the run form with this ticket filled in; choose the line and repos there' }, 'Run…'))))
+    : sec.error ? null : empty('Every unfinished ticket assigned to you is already here.'));
+}
 function renderTickets(d) {
-  renderLaunches();
+  renderLaunches(); renderAssigned();
   const sec = S.tickets || { items: [] };
   const queue = new Map((S.queue?.items || []).map(e => [e.ticket, e]));
   $('tickets-count').textContent = `${d.active.length} active · ${sec.items.length} total`;
@@ -1330,7 +1380,7 @@ document.addEventListener('click', async e => {
     : ds.cmd === 'session.permission' ? { id: ds.id, requestId: ds.req, allow: ds.allow === '1', answers: ds.answer ? choices.get(ds.req) : undefined }
     : ds.cmd === 'pr.fix' ? {}
     : ds.cmd === 'ticket.launch' ? { ticket: ds.ticket, resume: ds.resume === '1' }
-    : ['ticket.close', 'ticket.pause', 'ticket.unpause', 'ticket.closeWindow'].includes(ds.cmd) ? { ticket: ds.ticket }
+    : ['ticket.close', 'ticket.complete', 'ticket.pause', 'ticket.unpause', 'ticket.closeWindow'].includes(ds.cmd) ? { ticket: ds.ticket }
     : ds.cmd === 'ticket.wait.remove' ? { ticket: ds.ticket, index: Number(ds.index) }
     : ds.cmd === 'project.delete' ? { id: ds.id }
     : ds.cmd === 'project.milestone' ? { id: ds.id, index: Number(ds.index) }
@@ -1352,6 +1402,7 @@ document.addEventListener('click', async e => {
       : ds.cmd === 'review.cancel' ? `Review cancelled. Review lock ${r?.lock || 'none'}.`
       : ds.cmd === 'ticket.launch' ? `Terminal window opened: ${r.prompt}`
       : ds.cmd === 'ticket.close' ? `${ds.ticket} is finishing under Sessions: press Answer on its card when it asks.`
+      : ds.cmd === 'ticket.complete' ? `${ds.ticket} is marked completed.`
       : ds.cmd === 'ticket.closeWindow' ? `${ds.ticket}: ${r.closed || 'window'} closed.`
       : ds.cmd === 'project.delete' ? 'Project deleted.'
       : ds.cmd === 'ticket.pause' ? `${ds.ticket} pauses after the step in hand.`
@@ -1882,16 +1933,19 @@ const LAB = {
   prepare: ['Prepare for test', 'Base (restore or newer install), auto sign-in with the ClientNG debug flag, hosts check, health check'],
   restore: ['Restore only', 'Restore the snapshot and wait for boot; nothing installed'],
   autologin: ['Auto sign-in', 'Deploy-Prism -Target AutoLogin: legacy Client and ClientNG sign in by themselves, debug flag on'],
+  deploy: ['Deploy my change', "Deploy-Prism from the ticket's own worktree: a server project (build, or the exe already built) or the legacy Client source"],
   test: ['UI test', 'Test-Prism sanity specs (Full runs the whole suite)'],
   analyze: ['Analyze', 'Read-only database and OS diagnostics'],
 };
+const SERVER_PROJECTS = ['BackOffice', 'Common', 'POSV1', 'LicenseAgent', 'Replication', 'Scheduling', 'TechToolKit', 'ApacheMod', 'AutoUpdate', 'Shift4EFT'];
+const hasRepo = (t, name) => (t?.repos || []).some(r => r.name === name);
 const labForm = {};   // per VM: { snapshot, keep, test, full }, kept across the drawer's re-renders
 const openLabLogs = new Set();
 const labLogs = new Map();
 function vmLab(v, h) {
   const owner = v.lease?.ticket, t = owner && (S.tickets?.items || []).find(x => x.ticket === owner);
   const runs = labRunsOf(v.name), live = runs.find(r => r.status === 'running');
-  const f = labForm[v.name] ||= { keep: false, test: '', full: false };
+  const f = labForm[v.name] ||= { keep: false, test: '', full: false, target: '', project: '', build: true };
   const out = [];
   const usable = owner && t?.status === 'active' && String(t.vm || '').toLowerCase() === v.name;
   if (!owner) out.push(el('div', { class: 'next' }, 'Not leased. Lab actions run only for the ticket that holds the VM: start that ticket with this VM first (Run a ticket, VM field).'));
@@ -1915,8 +1969,13 @@ function vmLab(v, h) {
           'Prepare restores it, or installs the newest NAS build over it when that is newer.'),
         check('keep', 'Keep the current base (no restore, no install)'),
         field('UI test', select('test', [['', 'none'], ['ClientNG', 'ClientNG'], ['Client', 'Client (legacy)']])),
-        check('full', 'Full suite (UI test button only)')),
-      el('div', { class: 'actions lab-actions' }, btn('prepare', 'primary'), btn('restore'), btn('autologin'), btn('test'), btn('analyze')),
+        check('full', 'Full suite (UI test button only)'),
+        // Only the repos this ticket has a worktree for; ClientNG has no remote deploy in Deploy-Prism.
+        field('Deploy my change', select('target', [['', 'none'], ...(hasRepo(t, 'server') ? [['Server', 'Server (Delphi)']] : []), ...(hasRepo(t, 'client') ? [['Client', 'Client (legacy)']] : [])]),
+          hasRepo(t, 'server') || hasRepo(t, 'client') ? 'From the ticket worktree, then press Deploy my change; run UI test after it.' : 'This ticket has no server or client worktree.'),
+        f.target === 'Server' ? field('Server project', select('project', [['', 'pick one'], ...SERVER_PROJECTS.map(x => [x, x])])) : null,
+        f.target === 'Server' ? check('build', 'Compile first (off: deploy the exe already built)') : null),
+      el('div', { class: 'actions lab-actions' }, btn('prepare', 'primary'), btn('restore'), btn('autologin'), btn('deploy'), btn('test'), btn('analyze')),
       live ? el('div', { class: 'muted small' }, `${LAB[live.action][0]} is running; one lab run per VM.`) : null);
   }
   out.push(el('h4', {}, 'Runs from here'), runs.length ? el('div', { class: 'list' }, runs.slice(0, 10).map(labRunRow)) : empty('None yet.'));
@@ -1960,7 +2019,10 @@ document.addEventListener('click', async e => {
   const f = labForm[b.dataset.vm] || {};
   const action = b.dataset.lab;
   const params = { action, vm: b.dataset.vm, ticket: b.dataset.ticket, keep: !!f.keep, test: action === 'analyze' ? undefined : f.test || undefined,
-    full: action === 'test' && !!f.full, snapshot: f.snapshot || undefined };
+    full: action === 'test' && !!f.full, snapshot: f.snapshot || undefined,
+    ...(action === 'deploy' ? { target: f.target || undefined, project: f.project || undefined, build: f.build !== false } : {}) };
+  if (action === 'deploy' && !params.target) return toast('Pick Server or Client under Deploy my change first.', true);
+  if (action === 'deploy' && params.target === 'Server' && !params.project) return toast('Pick the server project to deploy.', true);
   if (action === 'test' && !params.test) return toast('Pick ClientNG or Client under UI test first.', true);
   try {
     const plan = await busy(b, () => command('lab.plan', params, false));

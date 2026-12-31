@@ -366,14 +366,26 @@ export async function readJira(cfg: Config, keys: string[]): Promise<Section<Rec
   if (!cfg.jiraSite) return { at: now(), items: {}, setup: false };
   const list = [...new Set(keys.filter(k => /^[A-Z]+-\d+$/.test(k)))].slice(0, 60);
   if (!list.length) return { at: now(), items: {}, setup: true };
-  const script = path.join(ROOT, 'scripts', 'Get-Jira.ps1');
-  const r = await run('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Site', cfg.jiraSite, '-Keys', list.join(',')], { timeoutMs: 120_000 });
+  return jiraSection(await getJira(cfg.jiraSite, ['-Keys', list.join(',')]), {} as Record<string, JiraIssue>);
+}
+const getJira = (site: string, args: string[]) => run('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+  '-File', path.join(ROOT, 'scripts', 'Get-Jira.ps1'), '-Site', site, ...args], { timeoutMs: 120_000 });
+
+/** Get-Jira.ps1 output as a section; a failed read reports its error, never an empty list alone. */
+export function jiraSection<T>(r: { code: number; out: string; err: string }, none: T): Section<T> & { setup?: boolean } {
   const start = r.out.indexOf('{');
   let j: any = null;
   try { if (start >= 0) j = JSON.parse(r.out.slice(start)); } catch { /* reported below */ }
-  if (j?.setup === false) return { at: now(), items: {}, setup: false };
-  if (r.code || !j?.items) return { at: now(), items: {}, setup: true, error: `Jira: ${shortError(r.err || r.out) || `exit ${r.code}`}` };
+  if (j?.setup === false) return { at: now(), items: none, setup: false };
+  if (r.code || !j?.items) return { at: now(), items: none, setup: true, error: `Jira: ${shortError(r.err || r.out) || `exit ${r.code}`}` };
   return { at: now(), items: j.items, setup: true };
+}
+
+export interface AssignedIssue { key: string; summary: string; status: string; category: string; type?: string; priority?: string; updated: string; fixVersions: string[] }
+/** Unfinished RPI issues assigned to me, started here or not. */
+export async function readAssigned(cfg: Config): Promise<Section<AssignedIssue[]> & { setup?: boolean }> {
+  if (!cfg.jiraSite) return { at: now(), items: [], setup: false };
+  return jiraSection(await getJira(cfg.jiraSite, ['-Assigned']), [] as AssignedIssue[]);
 }
 
 // ---------------------------------------------------------------- /review-queue results

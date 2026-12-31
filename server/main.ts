@@ -96,7 +96,7 @@ function refreshFiles() {
   state.modelChoices = cfg.modelChoices;
   state.defaultModel = (cfg.models.free ?? cfg.models.default).model;
 }
-type AsyncKey = 'repos' | 'schedules' | 'prs' | 'requests' | 'settings' | 'agents' | 'lines' | 'health' | 'jira';
+type AsyncKey = 'repos' | 'schedules' | 'prs' | 'requests' | 'settings' | 'agents' | 'lines' | 'health' | 'jira' | 'assigned';
 // Tickets the Jira view follows: every ticket manifest, the tickets projects list, links, and the tickets of PRs I review
 // (a PR re-fixing a QA failure gets a badge).
 const jiraKeys = () => [...new Set([...(state.tickets?.items ?? []).map((t: any) => t.ticket), ...(state.projects?.items ?? []).flatMap((p: any) => p.tickets),
@@ -106,6 +106,7 @@ const ASYNC: Record<AsyncKey, () => Promise<unknown>> = {
   repos: () => R.readRepos(cfg), schedules: () => R.readSchedules(cfg), prs: () => R.readPrs(cfg), requests: () => R.readReviewRequests(cfg),
   settings: async () => readSettings(cfg), agents: () => R.readTicketAgents(cfg), lines: () => R.readLineBuilds(cfg),
   health: () => readHealth(cfg, state.health?.items), jira: () => R.readJira(cfg, jiraKeys()),
+  assigned: () => R.readAssigned(cfg),
 };
 const EMPTY_OBJECT: AsyncKey[] = ['prs', 'agents', 'lines', 'jira'];
 async function refreshAsync(key: AsyncKey) {
@@ -136,7 +137,7 @@ function snapshot() {
     state.relayHost = { ...rh, session: s ? { id: s.id, status: s.status, live: host.isLive(s), updatedAt: s.updatedAt } : null };
   } catch (e: any) { state.relayHost = { enabled: false, error: e.message }; }
   state.needs = R.needsMe({ ...(state as any), cfg });
-  state.refreshing = [...busy].filter(k => !['agents', 'lines', 'health', 'jira'].includes(k));   // background polls, not worth a banner
+  state.refreshing = [...busy].filter(k => !['agents', 'lines', 'health', 'jira', 'assigned'].includes(k));   // background polls, not worth a banner
   return state;
 }
 function publish() {
@@ -255,6 +256,7 @@ server.listen(PORT, '127.0.0.1', () => {
   void refreshAsync('settings'); setInterval(() => void refreshAsync('settings'), s.repos * 1000);
   void refreshAsync('health'); setInterval(() => void refreshAsync('health'), (s.health ?? 120) * 1000);
   // After the first file read, so the ticket list is known.
+  void refreshAsync('assigned'); setInterval(() => void refreshAsync('assigned'), (s.jira ?? 300) * 1000);
   setTimeout(() => void refreshAsync('jira'), 3_000); setInterval(() => void refreshAsync('jira'), (s.jira ?? 300) * 1000);
   setInterval(() => { for (const c of clients) c.write(': ping\n\n'); }, 25_000);
   setInterval(() => {

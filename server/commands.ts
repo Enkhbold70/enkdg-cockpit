@@ -52,7 +52,9 @@ async function labPlan(ctx: Ctx, p: Params) {
   if (readVms(ctx.cfg).items.find(v => v.name === vm)?.busy) throw new Error(`A lab operation is already running on ${vm}.`);
   if (ctx.labs.liveOn(vm)) throw new Error(`A lab run is already going on ${vm}.`);
   const keep = p.keep === true;
-  const lp: LabParams = { vm, ticket, keep, test: optStr(p, 'test', /^(ClientNG|Client)$/), full: p.full === true };
+  const lp: LabParams = { vm, ticket, keep, test: optStr(p, 'test', /^(ClientNG|Client)$/), full: p.full === true,
+    target: optStr(p, 'target', /^(Server|Client)$/), project: optStr(p, 'project', /^\w{2,20}$/), build: p.build === true };
+  if (action === 'deploy' && !(m.repos ?? {})[lp.target === 'Client' ? 'client' : 'server']) throw new Error(`${ticket} has no ${lp.target === 'Client' ? 'client' : 'server'} worktree to deploy.`);
   if (action === 'restore' || (action === 'prepare' && !keep)) {
     if (!fs.existsSync(path.join(ctx.cfg.stateDir, 'lab-guard-qualified.json'))) throw new Error('lab-guard-qualified.json is missing: no restore or install.');
     lp.line = lineFolder(m.line);
@@ -170,6 +172,25 @@ export const COMMANDS: Record<string, Command> = {
       const m = model(ctx, 'close');
       const s = ctx.host.start({ kind: 'ticket-close', title: `close ${ticket}`, ticket, cwd: ctx.cfg.devRoot, model: m.model, effort: m.effort, prompt });
       return { ticket, prompt, session: s.id };
+    },
+  },
+  // A ticket registered by hand has no session to take over, so Stop-Ticket runs directly, on your confirmation.
+  'ticket.complete': {
+    confirm: true,
+    async run(ctx, p) {
+      const ticket = ticketKey(p);
+      const m = readJsonFile(path.join(ctx.cfg.stateDir, 'tickets', `${ticket}.json`));
+      if (!m) throw new Error(`${ticket} has no readable manifest.`);
+      if (m.status !== 'active') throw new Error(`${ticket} is already ${m.status}.`);
+      if (m.session) throw new Error(`${ticket} belongs to a /ticket-work session; use Finish run.`);
+      const running = ctx.agents?.()[ticket];
+      if (running) throw new Error(`${ticket} has a window open (PID ${running.pid}); close it first.`);
+      const q = readJsonFile(path.join(ctx.cfg.stateDir, 'ci-queue.json'));
+      const entry = [q ?? []].flat().find((e: any) => e?.ticket === ticket);
+      if (entry && entry.status !== 'DONE') throw new Error(`${ticket} is CI ${entry.status}; complete it once CI is DONE.`);
+      const r = await ctx.script!(path.join(ctx.cfg.toolsDir, 'Stop-Ticket.ps1'), [ticket]);
+      if (r.code) throw new Error(`Stop-Ticket failed: ${`${r.out}\n${r.err}`.trim().split(/\r?\n/).slice(-4).join('\n')}`);
+      return { ticket };
     },
   },
   // CI READY waits for /ci-relay (§10-§11). One live relay only: refused while its heartbeat is fresh.

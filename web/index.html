@@ -65,7 +65,7 @@
             </fieldset>
             <fieldset class="checks"><legend>Options</legend>
               <label><input type="checkbox" name="dry"> Dry run (local validation only)</label>
-              <label><input type="checkbox" name="waitCi"> Wait for CI in the tab (--wait-ci)</label>
+              <label title="Keeps the run open 40-100 min for the Jenkins package build, billed the whole time. Leave it off: the CI queue and /ci-relay finish the ticket after the PR."><input type="checkbox" name="waitCi"> Wait for CI here (--wait-ci, slow and costly; usually leave off)</label>
             </fieldset>
             <div class="preview"><span class="muted small">Runs in a new terminal window, as Start-Ticket.ps1 -Launch -NewWindow does:</span>
               <code id="ticket-preview"></code></div>
@@ -89,6 +89,10 @@
           </dialog>
           <datalist id="lines"></datalist>
           <div id="tickets-active" class="cards rows"></div>
+          <details id="assigned-wrap" class="fold" open hidden>
+            <summary id="assigned-sum"></summary>
+            <div id="assigned" class="stack"></div>
+          </details>
           <details id="tickets-idle-wrap" class="fold">
             <summary id="tickets-idle-sum"></summary>
             <div id="tickets-idle" class="cards rows"></div>

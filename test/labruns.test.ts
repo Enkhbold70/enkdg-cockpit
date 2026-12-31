@@ -25,6 +25,11 @@ test('lab commands are built exactly as a terminal types them', () => {
   assert.deepEqual(labCommand('prepare', { ...p, keep: true, test: 'Client' }).args, ['-VM', 'enk12ora', '-Ticket', 'RPI-7', '-Keep', '-Test', 'Client']);
   assert.deepEqual(labCommand('prepare', { ...p, line: 'Release-2.5.6', snapshot: 'Release-2.5.6 - b' }).args,
     ['-VM', 'enk12ora', '-Ticket', 'RPI-7', '-Line', 'Release-2.5.6', '-Snapshot', 'Release-2.5.6 - b']);
+  assert.deepEqual(labCommand('deploy', { ...p, target: 'Server', project: 'BackOffice', build: true }).args, ['-Target', 'Server', '-Project', 'BackOffice', '-VM', 'enk12ora', '-Ticket', 'RPI-7', '-Build']);
+  assert.deepEqual(labCommand('deploy', { ...p, target: 'Server', project: 'POSV1' }).args.at(-1), '-DeployOnly');
+  assert.deepEqual(labCommand('deploy', { ...p, target: 'Client' }).args, ['-Target', 'Client', '-Remote', '-VM', 'enk12ora', '-Ticket', 'RPI-7']);
+  assert.throws(() => labCommand('deploy', { ...p, target: 'Server', project: 'Bogus' }), /server project/);
+  assert.throws(() => labCommand('deploy', p), /Server or Client/);
   assert.throws(() => labCommand('test', p), /ClientNG or Client/);
   assert.throws(() => labCommand('prepare', p), /line and its snapshot/);
   assert.equal(lineFolder('Release/2.5.6'), 'Release-2.5.6');

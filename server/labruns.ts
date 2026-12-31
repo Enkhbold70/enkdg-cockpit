@@ -6,16 +6,18 @@ import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { spawn, type ChildProcess } from 'node:child_process';
 
-export const LAB_ACTIONS = ['prepare', 'restore', 'autologin', 'test', 'analyze'] as const;
+export const LAB_ACTIONS = ['prepare', 'restore', 'autologin', 'deploy', 'test', 'analyze'] as const;
+/** Deploy-Prism -Target Server projects; Messaging ships inside Replication. */
+export const SERVER_PROJECTS = ['BackOffice', 'Common', 'POSV1', 'LicenseAgent', 'Replication', 'Scheduling', 'TechToolKit', 'ApacheMod', 'AutoUpdate', 'Shift4EFT'];
 export type LabAction = typeof LAB_ACTIONS[number];
-export interface LabParams { vm: string; ticket: string; line?: string; snapshot?: string; keep?: boolean; test?: string; full?: boolean }
+export interface LabParams { vm: string; ticket: string; line?: string; snapshot?: string; keep?: boolean; test?: string; full?: boolean; target?: string; project?: string; build?: boolean }
 export interface LabRun {
   id: string; vm: string; ticket: string; action: LabAction; script: string; args: string[];
   startedAt: string; endedAt?: string; status: 'running' | 'ok' | 'failed' | 'stopped' | 'lost'; exit?: number | null; pid?: number;
 }
 
 const SCRIPT: Record<LabAction, string> = {
-  prepare: 'Prepare-TestVM.ps1', restore: 'Install-Prism.ps1', autologin: 'Deploy-Prism.ps1', test: 'Test-Prism.ps1', analyze: 'Analyze-Prism.ps1',
+  prepare: 'Prepare-TestVM.ps1', restore: 'Install-Prism.ps1', autologin: 'Deploy-Prism.ps1', deploy: 'Deploy-Prism.ps1', test: 'Test-Prism.ps1', analyze: 'Analyze-Prism.ps1',
 };
 /** The release-line folder a manifest line maps to on the NAS and in snapshot names: Release/2.5.6 -> Release-2.5.6. */
 export const lineFolder = (line?: string) => (line ?? '').trim().replace(/\//g, '-');
@@ -29,6 +31,12 @@ export function labCommand(action: LabAction, p: LabParams): { script: string; a
   switch (action) {
     case 'analyze': return { script: SCRIPT.analyze, args: base };
     case 'autologin': return { script: SCRIPT.autologin, args: ['-Target', 'AutoLogin', ...base, ...tk] };
+    // The ticket's own worktree (Deploy-Prism resolves it from -Ticket); one server project per run, since -File passes no array.
+    case 'deploy':
+      if (p.target === 'Client') return { script: SCRIPT.deploy, args: ['-Target', 'Client', '-Remote', ...base, ...tk] };
+      if (p.target !== 'Server') throw new Error('Pick Server or Client to deploy.');
+      if (!p.project || !SERVER_PROJECTS.includes(p.project)) throw new Error('Pick the server project to deploy.');
+      return { script: SCRIPT.deploy, args: ['-Target', 'Server', '-Project', p.project, ...base, ...tk, p.build ? '-Build' : '-DeployOnly'] };
     case 'test':
       if (!test) throw new Error('Pick ClientNG or Client to test.');
       return { script: SCRIPT.test, args: ['-Target', test, ...base, ...tk, ...(p.full ? ['-Full'] : [])] };

@@ -119,3 +119,12 @@ test('askKind does not read a to-do list as a question', async () => {
   assert.equal(askKind('Before publishing:\n- **Ops** should confirm both upgrade notes.\n- **#66 must be merged** first.'), 'open');
   assert.equal(askKind('Draft:\n> text\n\n**Post it on #66?**'), 'yesno');
 });
+
+test('a Jira read reports a failure or a missing setup, never an empty list alone', async () => {
+  const { jiraSection } = await import('../server/readers.ts');
+  const ok = jiraSection({ code: 0, out: 'noise {"setup":true,"items":[{"key":"RPI-1"}]}', err: '' }, [] as any[]);
+  assert.deepEqual([ok.items, ok.setup, ok.error], [[{ key: 'RPI-1' }], true, undefined]);
+  assert.equal(jiraSection({ code: 0, out: '{"setup":false}', err: '' }, []).setup, false);
+  assert.match(jiraSection({ code: 1, out: '', err: 'Jira refused the saved token' }, []).error!, /refused/);
+  assert.match(jiraSection({ code: 0, out: 'not json', err: '' }, []).error!, /^Jira: /);
+});

@@ -172,6 +172,10 @@ Every portal action: time (shown in Pacific), action id, parameters, exit code, 
   `Get-Jira.ps1` reads status, the Failed QA count and the latest comment per ticket; it never writes.
 - Ticket cards show the Jira status and the round (Failed QA count + 1). Failed QA is a red Needs me row and
   the card offers "Start round N": `/ticket-work KEY --resume`, which the skill treats as a QA rework round.
+- The Tickets page lists my unfinished RPI issues that have no ticket file here (`Get-Jira.ps1 -Assigned`), apart from
+  the active tickets: a ticket enters the main list only when a run starts or its file is written.
+- A ticket file without a session (registered by hand) shows its PRs, line builds and Jira status, and "Mark completed"
+  (`ticket.complete`: Stop-Ticket directly, after confirmation). PRs are also found under the key its branches carry.
 - "Finish run" (Stop-Ticket via /tickets finish) is enabled only after the PRs merge and Jira says QA passed.
 
 ### 5.12 Projects
