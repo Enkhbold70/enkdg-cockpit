@@ -900,6 +900,15 @@ function prState(r) {
   return mine ? 'stale' : 'todo';
 }
 
+// The PR's ticket failed QA before: this PR is a re-fix, so check the QA finding is what it fixes.
+function qaRefixChip(title) {
+  const key = /\bRPI-\d+\b/i.exec(String(title || ''))?.[0]?.toUpperCase(), j = key && jiraOf(key);
+  if (!j?.failedQa) return null;
+  return chip(`QA re-fix #${j.failedQa}`, 'red', `${key} failed QA ${j.failedQa} time(s)${j.lastFailedQa ? `, last ${fmt(j.lastFailedQa)}` : ''}. Check that this PR fixes what QA found.${j.comment ? `\n\n${j.comment.author}: ${j.comment.text}` : ''}`);
+}
+// No push, comment or review for 14 days: folded under the active ones.
+const STALE_DAYS = 14;
+const stale = r => (Date.now() - Date.parse(r.updatedAt)) / 86_400_000 >= STALE_DAYS;
 function renderToReview(tab) {
   const sec = S.requests;
   if (!sec) return fill('prs-list', skeleton(3));
@@ -934,6 +943,7 @@ function renderToReview(tab) {
       el('div', { class: 'main-col' },
         prTitle(r.pr, r.url, r.title, r.branch),
         meta(baseChip(r.base), authorChip(r), sizeChip(r), ciChip(r.ci), r.conflict ? chip('conflict', 'red', 'Not mergeable: the base moved') : null,
+          qaRefixChip(r.title),
           twinsChip(r, sec.items),
           r.viaTeam ? chip(`team: ${r.viaTeam}`, 'blue', `Review requested from your team ${r.viaTeam}; GitHub dropped it from the request list once a member reviewed`) : null,
           chip(`${r.devApprovals}/${need} approvals`, r.enough ? 'green' : r.devApprovals ? 'blue' : '', approvals),
@@ -989,8 +999,10 @@ function renderToReview(tab) {
     // Reviewed before, but the author pushed since (or GitHub dismissed it): your review is on an older commit.
     outdated.length ? [el('div', { class: 'sub-head', title: 'You reviewed these, then the author pushed new commits or replied. Your verdict stays on GitHub.' },
       'Changed since your review', pill(String(outdated.length), 'amber')), outdated.map(row)] : null,
-    el('div', { class: 'sub-head' }, 'Not reviewed by you yet', pill(String(fresh.length), fresh.length ? 'amber' : '')),
-    fresh.length ? fresh.map(row) : empty(prQuery ? 'No match.' : 'Nothing to review.'),
+    el('div', { class: 'sub-head' }, 'Not reviewed by you yet', pill(String(fresh.filter(r => !stale(r)).length), fresh.some(r => !stale(r)) ? 'amber' : '')),
+    fresh.some(r => !stale(r)) ? fresh.filter(r => !stale(r)).map(row) : empty(prQuery ? 'No match.' : 'Nothing active to review.'),
+    fresh.some(stale) ? el('details', { class: 'fold' }, el('summary', {}, icon('chevron'), `${fresh.filter(stale).length} quiet for ${STALE_DAYS}+ days (no push, comment or review)`),
+      el('div', { class: 'stack' }, fresh.filter(stale).map(row))) : null,
     reviewed.length ? el('div', { class: 'muted small' }, `${reviewed.length} reviewed by me at the current head: see the Reviewed by me tab.`) : null,
     done.length ? el('details', { class: 'fold' }, el('summary', {}, icon('chevron'), `${done.length} with enough approvals`),
       el('div', { class: 'stack' }, done.map(row))) : null,

@@ -95,9 +95,11 @@ function refreshFiles() {
   state.defaultModel = (cfg.models.free ?? cfg.models.default).model;
 }
 type AsyncKey = 'repos' | 'schedules' | 'prs' | 'requests' | 'settings' | 'agents' | 'lines' | 'health' | 'jira';
-// Tickets the Jira view follows: every ticket manifest, plus the tickets projects list.
-const jiraKeys = () => [...(state.tickets?.items ?? []).map((t: any) => t.ticket), ...(state.projects?.items ?? []).flatMap((p: any) => p.tickets),
-  ...Object.values(state.waits?.items ?? {}).flat().map((w: any) => w.on).filter(Boolean)];
+// Tickets the Jira view follows: every ticket manifest, the tickets projects list, links, and the tickets of PRs I review
+// (a PR re-fixing a QA failure gets a badge).
+const jiraKeys = () => [...new Set([...(state.tickets?.items ?? []).map((t: any) => t.ticket), ...(state.projects?.items ?? []).flatMap((p: any) => p.tickets),
+  ...Object.values(state.waits?.items ?? {}).flat().map((w: any) => w.on).filter(Boolean),
+  ...(state.requests?.items ?? []).map((r: any) => /\bRPI-\d+\b/i.exec(String(r.title ?? ''))?.[0]?.toUpperCase()).filter(Boolean)])];
 const ASYNC: Record<AsyncKey, () => Promise<unknown>> = {
   repos: () => R.readRepos(cfg), schedules: () => R.readSchedules(cfg), prs: () => R.readPrs(cfg), requests: () => R.readReviewRequests(cfg),
   settings: async () => readSettings(cfg), agents: () => R.readTicketAgents(cfg), lines: () => R.readLineBuilds(cfg),
