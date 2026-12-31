@@ -798,7 +798,9 @@ const replied = r => {
 const involved = r => r.involved !== false;
 // An approval queued at this head waits for my OK, so the PR still waits on me (To review, not Reviewed by me).
 const awaitingOk = r => !r.enough && (S.reviews?.items?.approvals || []).some(x => x.pr === r.pr);
-const needsMyReview = r => involved(r) && !r.enough && (awaitingOk(r) || !reviewedAtHead(r) || replied(r));
+// The author asked me again after my review (GitHub lists me as requested once more), even on the same commit.
+const rereq = r => !!r.rerequested && !r.enough;
+const needsMyReview = r => involved(r) && !r.enough && (awaitingOk(r) || !reviewedAtHead(r) || replied(r) || rereq(r));
 const reviewing = pr => (S.sessions || []).find(s => s.live && s.subject === `review:${pr}`);
 
 // Compact row parts: short login, ticket key, repo, age, and small chips instead of long " · " lines.
@@ -869,7 +871,7 @@ function prFixBanner(d) {
 function renderPrs(d) {
   prFixBanner(d);
   const reqs = S.requests?.items || [];
-  const reviewedN = reqs.filter(r => involved(r) && reviewedAtHead(r) && !replied(r) && !awaitingOk(r)).length;
+  const reviewedN = reqs.filter(r => involved(r) && reviewedAtHead(r) && !replied(r) && !awaitingOk(r) && !rereq(r)).length;
   const tabs = [['review', 'To review', d.toReview.length], ['reviewed', 'Reviewed by me', reviewedN], ['mine', 'Mine', d.prsMine.length],
     ['all', 'All open', reqs.filter(r => !involved(r)).length],
     ['history', 'Auto-review history', (S.reviews?.items?.reviewed || []).length]];
@@ -900,6 +902,7 @@ const PR_STATE = {
   changes: ['red', 'I requested changes'], comment: ['blue', 'I commented'], approved: ['green', 'Approved'],
   enough: ['green', 'Enough approvals'], stale: ['amber', 'New commits since my review'], todo: ['amber', 'Needs my review'],
   dismissed: ['amber', 'My review was dismissed by new commits'], replied: ['amber', 'The author replied after my review'],
+  rerequested: ['amber', 'The author asked me to review again'],
 };
 function prState(r) {
   if (reviewing(r.pr)) return 'reviewing';
@@ -907,6 +910,7 @@ function prState(r) {
   if (last?.status === 'failed') return 'failed';
   const mine = myReview(r.pr);
   if (mine && replied(r) && !r.enough) return 'replied';
+  if (rereq(r)) return 'rerequested';
   if (mine && reviewedAtHead(r)) return mine.verdict === 'REQUEST_CHANGES' ? 'changes' : mine.verdict === 'APPROVE' ? 'approved' : 'comment';
   if (r.enough) return 'enough';
   if (dismissed(r)) return 'dismissed';
@@ -950,7 +954,7 @@ function renderToReview(tab) {
         'data-confirm': `Follow up on ${r.pr} with /review-queue follow-up?\n\nIt reads ${who(r.author)}'s reply, checks each answer against the PR body, CI and code, then either queues an approval for your OK (nothing is approved without it) or posts a short Comment-only reply saying what is still missing.` }, 'Follow up')];
     else side = el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'review.run', 'data-pr': r.pr,
       'data-confirm': `Review ${r.pr} now with /review-queue? It posts Request changes or Comment on GitHub by itself; an approval is only queued for your OK.` },
-      (mine && !atHead) || dismissed(r) ? 'Review again' : 'Review now');
+      (mine && !atHead) || dismissed(r) || rereq(r) ? 'Review again' : 'Review now');
     const age = days(r.createdAt);
     return el('div', { class: 'item', title: stateLabel }, el('span', { class: `dot ${dotCls}`, title: stateLabel, 'aria-label': stateLabel }),
       el('div', { class: 'main-col' },
@@ -962,6 +966,7 @@ function renderToReview(tab) {
           chip(`${r.devApprovals}/${need} approvals`, r.enough ? 'green' : r.devApprovals ? 'blue' : '', approvals),
           r.changesBy.length ? chip(`changes: ${r.changesBy.map(who).join(', ')}`, 'red', `Changes requested by ${r.changesBy.join(', ')}`) : null,
           r.commentedBy?.length ? chip(`${plural(r.commentedBy.length, 'comment')}`, '', `Commented by ${r.commentedBy.join(', ')} (not an approval)`) : null,
+          rereq(r) ? chip('re-requested', 'amber', ` asked you to review again after your review of ${fmt(r.myLast?.at)}`) : null,
           replied(r) ? chip(`${who(r.author)} replied ${ago(r.authorAt)}`, 'amber', `The author commented after your review of ${fmt(myReview(r.pr)?.at || r.myLast?.at)}`) : null,
           dismissed(r) ? chip('my review dismissed', 'amber', `My review of ${fmt(r.myLast.at)} was dismissed when new commits were pushed`)
             : mine && !atHead ? chip(`my ${vLabel} · older commit`, 'amber') : null,
@@ -974,7 +979,7 @@ function renderToReview(tab) {
   const open = items.filter(needsMyReview);
   const okWait = open.filter(awaitingOk), rest = open.filter(r => !okWait.includes(r));
   const outdated = rest.filter(r => myReview(r.pr) || dismissed(r)), fresh = rest.filter(r => !outdated.includes(r));
-  const reviewed = items.filter(r => reviewedAtHead(r) && !replied(r) && !awaitingOk(r));
+  const reviewed = items.filter(r => reviewedAtHead(r) && !replied(r) && !awaitingOk(r) && !rereq(r));
   const done = items.filter(r => r.enough && !reviewedAtHead(r));
   const lastRun = pr => (S.sessions || []).find(s => s.subject === `review:${pr}` && !s.live);
   const finishedRow = r => {

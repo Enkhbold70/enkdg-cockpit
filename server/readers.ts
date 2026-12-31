@@ -449,6 +449,8 @@ export interface ReviewRequest {
   involved?: boolean;
   /** My team (cfg.devTeam) was asked to review; GitHub drops that request once any member reviews. */
   viaTeam?: string;
+  /** GitHub drops me from the requests when I review, so still being requested after a review means a re-request. */
+  rerequested?: boolean;
 }
 
 const REQUESTS_QUERY = `query($q: String!, $after: String) { viewer { login }
@@ -458,6 +460,7 @@ const REQUESTS_QUERY = `query($q: String!, $after: String) { viewer { login }
     commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
     latestOpinionatedReviews(first: 50) { nodes { state author { login } } }
     comments(last: 30) { nodes { createdAt author { login } } }
+    reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
     timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], first: 20) { nodes { ... on ReviewRequestedEvent { requestedReviewer { ... on Team { slug } } } } }
     reviews(last: 100) { nodes { state submittedAt author { login } commit { oid } } } } } } }`;
 
@@ -541,6 +544,7 @@ export async function readReviewRequests(cfg: Config): Promise<Section<ReviewReq
         authorAt: [...(n.comments?.nodes ?? []).filter((x: any) => x.author?.login === author).map((x: any) => x.createdAt),
           ...(n.reviews?.nodes ?? []).filter((x: any) => x.author?.login === author && x.submittedAt).map((x: any) => x.submittedAt)].sort().pop(),
         involved: i < involved || !!viaTeam, viaTeam,
+        rerequested: !!my && (n.reviewRequests?.nodes ?? []).some((x: any) => x.requestedReviewer?.login === me),
         authorName: n.author?.name || undefined, base: n.baseRefName, branch: n.headRefName,
         additions: n.additions, deletions: n.deletions, files: n.changedFiles,
         ci: n.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null, conflict: n.mergeable === 'CONFLICTING',
