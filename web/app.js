@@ -387,6 +387,9 @@ function ticketCard(t, queue) {
       el('span', {}, [`Updated ${ago(t.lastActivity || t.audit?.updated || t.updated)}`, t.idleHours != null && `idle ${t.idleHours} h`].filter(Boolean).join(' · ')),
       el('span', { class: 'actions' }, t.status === 'active' ? el('button', { type: 'button', class: 'ghost sm', 'data-wait-for': t.ticket,
         title: 'Link this ticket to another ticket or PR; the cockpit works out which side waits on which' }, icon('link'), 'Link…') : null,
+        // The ticket's VM drawer on Prepare & run: deploy the worktree there, then a UI test.
+        t.status === 'active' && t.vm ? el('button', { type: 'button', class: 'ghost sm', 'data-deploy-vm': String(t.vm).toLowerCase(),
+          title: `Open ${t.vm} on Prepare & run: deploy this ticket's server or client worktree there, then run a UI test`}, 'Deploy to VM') : null,
         running ? null : el('button', { type: 'button', class: 'ghost sm', 'data-run-form': t.ticket,
           title: 'Open the run form filled with this ticket, its line and repos: pick dry or real, VM and --wait-ci there' }, 'Run…'),
         cardActions(t, q, running))));
@@ -1523,6 +1526,12 @@ document.addEventListener('click', e => {
   for (const c of f.querySelectorAll('input[name=repos]')) c.checked = names.has(c.value);
   openTicketDialog('vm');
 }, true);
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-deploy-vm]');
+  if (!b) return;
+  e.stopPropagation();
+  openVm(b.dataset.deployVm, 'lab');
+}, true);
 $('wait-cancel').addEventListener('click', () => $('wait-dialog').close());
 $('wait-dialog').addEventListener('click', e => { if (e.target === e.currentTarget) e.currentTarget.close(); }); // click on the backdrop
 $('wait-form').addEventListener('submit', async e => {
@@ -1903,9 +1912,10 @@ function renderRepoDrawer() {
 }
 
 // ---------------------------------------------------------------- VM drawer (read-only)
-function openVm(name) {
+function openVm(name, tab) {
   Object.assign(drawer, { key: name, kind: 'vm', data: null, error: null });
-  if (!['overview', 'lab', 'operations', 'checkpoints'].includes(drawer.tab)) drawer.tab = 'overview';
+  if (tab) drawer.tab = tab;
+  else if (!['overview', 'lab', 'operations', 'checkpoints'].includes(drawer.tab)) drawer.tab = 'overview';
   $('drawer').hidden = false; document.body.classList.add('drawer-open');
   $('drawer-body').replaceChildren(...[skeleton(4)].flat());
   clearInterval(drawer.timer);
