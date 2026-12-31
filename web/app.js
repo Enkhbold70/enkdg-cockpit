@@ -103,7 +103,8 @@ function ticketRank(t) {
 }
 function derive() {
   const tickets = S.tickets?.items || [];
-  const isIdle = t => t.status !== 'active' || (t.idleHours ?? 0) >= 24;
+  // A working /ticket-work window (a dry run or --resume on an old ticket file) is active whatever the file says.
+  const isIdle = t => !(agentOf(t.ticket) && !agentOf(t.ticket).idle) && (t.status !== 'active' || (t.idleHours ?? 0) >= 24);
   const queue = S.queue?.items || [];
   const prsMine = S.prs?.items?.mine || [];
   const vms = S.vms?.items || [];
@@ -319,7 +320,8 @@ function runLine(t) {
   if (a?.idle) return el('div', { class: 'run' }, el('span', { class: 'dot' }),
     el('span', {}, el('b', {}, 'Window open · idle'), ` · nothing running since ${ago(a.idleSince)} · PID ${a.pid}`), closeWinBtn(t.ticket, a));
   if (a) return el('div', { class: 'run on' }, el('span', { class: 'dot green pulse' }),
-    el('span', {}, el('b', {}, 'Running'), ` · ${stage || 'starting'} · PID ${a.pid} · started ${ago(a.started)}`));
+    // A dry run never writes the ticket file, so its stage there belongs to an older run.
+    el('span', {}, el('b', {}, a.dry ? 'Dry run' : 'Running'), ` · ${a.dry ? 'local validation only, the stage below is from an older run' : stage || 'starting'} · PID ${a.pid} · started ${ago(a.started)}`));
   if (S.agents && !S.agents.error) return el('div', { class: 'run' }, el('span', { class: 'dot' }),
     el('span', { class: 'muted' }, ['Not running', stage && `last stage: ${stage}`].filter(Boolean).join(' · ')));
   return null;
