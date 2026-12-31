@@ -92,6 +92,15 @@ function opened(iso) {
 }
 
 // ---------------------------------------------------------------- derived data
+// 0 = your move (stopped for a decision, QA failed with nothing to wait for, CI needs a hand, a PR waits on you), 1 = running, 2 = the rest.
+function ticketRank(t) {
+  const q = (S.queue?.items || []).find(e => e.ticket === t.ticket), j = jiraOf(t.ticket);
+  const mine = t.stage?.status === 'BLOCKED' && !agentOf(t.ticket)
+    || (j?.status === 'Failed QA' && !waitsOf(t.ticket).some(waitOpen))
+    || (q && ['FAILED', 'RELEASED', 'NO_RUN', 'INSTALLER_MISSING'].includes(q.status))
+    || (S.prs?.items?.mine || []).some(p => p.Ticket === t.ticket && p.WaitingOn === 'me');
+  return mine ? 0 : agentOf(t.ticket) ? 1 : 2;
+}
 function derive() {
   const tickets = S.tickets?.items || [];
   const isIdle = t => t.status !== 'active' || (t.idleHours ?? 0) >= 24;
@@ -99,8 +108,8 @@ function derive() {
   const prsMine = S.prs?.items?.mine || [];
   const vms = S.vms?.items || [];
   return {
-    // A ticket whose own session is running comes first; then the most recent activity (server order).
-    active: tickets.filter(t => !isIdle(t)).sort((a, b) => Number(!!agentOf(b.ticket)) - Number(!!agentOf(a.ticket))),
+    // Tickets that need you first, then running ones, so with several in flight the next move is at the top.
+    active: tickets.filter(t => !isIdle(t)).sort((a, b) => ticketRank(a) - ticketRank(b)),
     idle: tickets.filter(isIdle),
     queueOpen: queue.filter(e => e.status !== 'DONE'),
     queueWaiting: queue.filter(e => e.actionable),
@@ -346,6 +355,7 @@ function ticketCard(t, queue) {
   return el('div', { class: 'card clickable ticket-row', style: `--accent: var(--${accent})`, 'data-ticket': t.ticket, title: 'Open progress and activity' },
     el('div', { class: 'head' }, el('span', { class: 'key' }, t.ticket), t.line ? pill(t.line.replace(/^Release\//, 'R/'), 'brand') : null,
       pill(idle ? 'idle' : t.status, t.status === 'active' ? (idle ? 'amber' : 'blue') : ''), jiraPill(t.ticket),
+      t.status === 'active' && ticketRank(t) === 0 ? pill('Needs you', 'amber', 'Your move: see Next steps') : null,
       roundOf(t.ticket) > 1 ? pill(`Round ${roundOf(t.ticket)}`, 'amber', `QA failed ${jiraOf(t.ticket).failedQa} time(s); round ${roundOf(t.ticket)} fixes what QA found.`) : null),
     el('div', { class: 'tags' },
       t.repos.map(r => el('span', { class: 'branch', title: r.path }, el('span', { class: 'r' }, r.name), r.branch || '?')),
@@ -611,18 +621,21 @@ function renderLaunches() {
   const wrap = $('launches-wrap');
   wrap.hidden = !list.length;
   if (!list.length) return fill('launches');
-  const newest = list[0].at, failed = list.filter(l => !l.ok).length;
+  // A guard that refused a second launch (already running, just opened) is not a failure: the first one owns the ticket.
+  const refused = l => !l.ok && /already running|was opened \d+ s ago|second owner/i.test(String(l.error || ''));
+  const newest = list[0].at, failed = list.filter(l => !l.ok && !refused(l)).length, nRefused = list.filter(refused).length;
   if (newest !== launchSeen) {
     if (launchSeen && Date.now() - new Date(newest).getTime() < 120_000) wrap.open = true;
     launchSeen = newest;
   }
-  fill('launches-sum', icon('chevron'), `Launch history (24 h)`, pill(String(list.length)), failed ? pill(`${failed} failed`, 'red') : null);
+  fill('launches-sum', icon('chevron'), `Launch history (24 h)`, pill(String(list.length)), failed ? pill(`${failed} failed`, 'red') : null,
+    nRefused ? pill(`${nRefused} refused`, '', 'A second launch was refused because the ticket was already running; nothing broke') : null);
   const tickets = new Map((S.tickets?.items || []).map(t => [t.ticket, t]));
   fill('launches', list.map(l => {
     const t = tickets.get(l.ticket);
     const moved = t && new Date(t.audit?.updated || t.updated || 0) > new Date(l.at);
     const a = agentOf(l.ticket), mine = l.ok && a && new Date(a.started) >= new Date(new Date(l.at).getTime() - 60_000);
-    const [cls, label] = !l.ok ? ['red', 'Failed'] : mine ? ['green pulse', t?.stage ? `Running · ${t.stage.name}` : 'Running']
+    const [cls, label] = refused(l) ? ['', 'Refused: already running'] : !l.ok ? ['red', 'Failed'] : mine ? ['green pulse', t?.stage ? `Running · ${t.stage.name}` : 'Running']
       : S.agents && !S.agents.error && Date.now() - new Date(l.at).getTime() > 90_000 ? ['', 'Ended']
       : moved ? ['green', 'Working in its window'] : ['blue pulse', 'Window opened, waiting for the agent'];
     return el('div', { class: 'item' }, el('span', { class: `dot ${cls}` }),
@@ -960,7 +973,8 @@ function renderToReview(tab) {
       others.length ? others.map(row) : empty(prQuery || prRepo ? 'No match.' : 'No other open pull requests.'),
       el('div', { class: 'muted small' }, `As of ${ago(sec.at)}`));
   }
-  const bar = repoBar(items.map(r => r.pr));
+  // Chips from the unfiltered list, so picking one repo keeps the others to switch back to.
+  const bar = repoBar(sec.items.filter(involved).map(r => r.pr));
   if (tab === 'reviewed') return fill('prs-list', errLine(sec), bar,
     el('div', { class: 'muted small' }, 'PRs I reviewed at their current head commit. A new push moves a PR back to To review.'),
     reviewed.length ? reviewed.map(finishedRow) : empty(prQuery ? 'No match.' : 'No finished reviews on the current heads.'),
