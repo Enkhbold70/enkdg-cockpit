@@ -496,6 +496,11 @@ table.grid-table tr:hover td { background: var(--bg2); }
 .next.steps li .muted.small { display: block; margin-top: 2px; }
 
 /* stage timeline */
+dialog.modal { padding: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text); box-shadow: 0 24px 60px rgba(0,0,0,.25); width: min(560px, calc(100vw - 32px)); }
+dialog.modal::backdrop { background: rgba(15, 23, 42, .45); }
+dialog.modal[open] { animation: fade .15s ease; }
+dialog.modal .form { margin: 0; border: 0; box-shadow: none; padding: 18px 20px; }
+dialog.modal h3 { margin: 0 0 4px; }
 .timeline { margin: 6px 0 2px; display: grid; gap: 3px; cursor: pointer; }
 .life { display: flex; align-items: center; gap: 0; margin: 6px 0 2px; font-size: 12px; flex-wrap: wrap; }
 .life-step { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); padding: 2px 8px; border-radius: 999px; }

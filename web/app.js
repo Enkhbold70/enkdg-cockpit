@@ -1367,15 +1367,17 @@ $('session-form').addEventListener('submit', async e => {
   } catch (err) { toast(err.message, true); }
 });
 
-// "Waits on…" from a card: one form above the cards, filled with that ticket.
+// "Waits on…" from a card: a modal dialog filled with that ticket (Esc or Cancel closes it).
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-wait-for]');
   if (!b) return;
+  e.stopPropagation(); // the card behind would open its drawer
   const f = $('wait-form');
-  f.reset(); f.hidden = false; f.elements.namedItem('ticket').value = b.dataset.waitFor;
-  f.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); f.elements.namedItem('on').focus();
-});
-$('wait-cancel').addEventListener('click', () => { $('wait-form').hidden = true; });
+  f.reset(); f.elements.namedItem('ticket').value = b.dataset.waitFor; $('wait-error').hidden = true;
+  $('wait-dialog').showModal(); f.elements.namedItem('on').focus();
+}, true);
+$('wait-cancel').addEventListener('click', () => $('wait-dialog').close());
+$('wait-dialog').addEventListener('click', e => { if (e.target === e.currentTarget) e.currentTarget.close(); }); // click on the backdrop
 $('wait-form').addEventListener('submit', async e => {
   e.preventDefault();
   const f = e.currentTarget, submit = f.querySelector('[type=submit]');
@@ -1383,8 +1385,8 @@ $('wait-form').addEventListener('submit', async e => {
   try {
     await busy(submit, () => command('ticket.wait.add', Object.fromEntries(new FormData(f).entries()), false));
     toast(`Saved: ${f.elements.namedItem('ticket').value} waits on ${f.elements.namedItem('on').value || f.elements.namedItem('pr').value}.`);
-    f.reset(); f.hidden = true;
-  } catch (err) { toast(err.message, true); }
+    f.reset(); $('wait-dialog').close();
+  } catch (err) { $('wait-error').textContent = err.message; $('wait-error').hidden = false; } // a toast would sit under the modal
 });
 
 // ---------------------------------------------------------------- projects and ideas
