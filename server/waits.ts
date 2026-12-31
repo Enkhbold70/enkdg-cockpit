@@ -32,14 +32,14 @@ export function addWait(dataDir: string, p: Record<string, unknown>): Wait {
   const ticket = norm(p.ticket);
   if (!KEY.test(ticket)) throw new Error('ticket is not valid.');
   const on = p.on ? norm(p.on) : undefined;
-  if (on && !KEY.test(on)) throw new Error('"Waits on" must be a ticket key.');
-  if (on === ticket) throw new Error('A ticket cannot wait on itself.');
+  if (on && !KEY.test(on)) throw new Error('The linked ticket must be a ticket key.');
+  if (on === ticket) throw new Error('A ticket cannot link to itself.');
   const pr = String(p.pr ?? '').trim() || undefined;
   if (pr && !/^[\w.-]{1,100}#\d{1,6}$/.test(pr)) throw new Error('PR must look like repo#123.');
+  // The note is optional: which side waits on which is worked out from PR and build state in the page.
   const why = String(p.why ?? '').trim();
-  if (!why) throw new Error('Say why it waits.');
-  if (why.length > 500) throw new Error('Reason is too long (max 500).');
-  if (!on && !pr) throw new Error('Name the ticket or PR it waits on.');
+  if (why.length > 500) throw new Error('Note is too long (max 500).');
+  if (!on && !pr) throw new Error('Name the ticket or PR it is linked to.');
   const all = load(dataDir), list = all[ticket] ?? [];
   if (list.length >= 10) throw new Error('Too many waits on one ticket.');
   const w: Wait = { ...(on ? { on } : {}), ...(pr ? { pr } : {}), why, added: new Date().toISOString() };

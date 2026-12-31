@@ -366,7 +366,7 @@ function ticketCard(t, queue) {
     el('div', { class: 'foot' },
       el('span', {}, [`Updated ${ago(t.lastActivity || t.audit?.updated || t.updated)}`, t.idleHours != null && `idle ${t.idleHours} h`].filter(Boolean).join(' · ')),
       el('span', { class: 'actions' }, t.status === 'active' ? el('button', { type: 'button', class: 'ghost sm', 'data-wait-for': t.ticket,
-        title: 'Record what this ticket waits on outside itself (another ticket or PR)' }, 'Waits on…') : null, cardActions(t, q, running))));
+        title: 'Link this ticket to another ticket or PR; the cockpit works out which side waits on which' }, icon('link'), 'Link…') : null, cardActions(t, q, running))));
 }
 // ---------------------------------------------------------------- waits: what a ticket needs from outside itself
 // E.g. RPI-2228 waits on RPI-2089's PR: the card follows that PR to its merge and the line build, then says what to do.
@@ -384,18 +384,46 @@ function waitState(w) {
 }
 // Open = the thing it waits for has not happened yet (no green line build with it).
 const waitOpen = w => waitState(w).phase !== 'built';
+// Which side of a link waits on which, from PR and build state (the user only says the two are linked):
+// landed = the other side's fix is on a passed line build; together = both still have open PRs;
+// waits = the other side has not landed while this ticket's own PRs are done (merged, handed to CI or in QA).
+function linkDir(key, w) {
+  const st = waitState(w);
+  if (st.phase === 'built') return 'landed';
+  if (st.phase === 'nodata') return 'unknown';
+  return openPrsOf(key).length ? 'together' : 'waits';
+}
+// Links other tickets made to this one (by its key or one of its PRs), seen from this side.
+function linksTo(key) {
+  const mine = new Set([...openPrsOf(key).map(p => p.PR), ...(S.lines?.items?.[key] || []).map(m => m.pr)]);
+  return Object.entries(S?.waits?.items || {}).flatMap(([from, list]) => from === key ? []
+    : list.filter(w => w.on === key || (w.pr && mine.has(w.pr))).map(w => ({ ...w, from })));
+}
+const DIR_PILL = { waits: ['waits on it', 'amber'], together: ['both open', 'blue'], landed: ['landed', 'green'], unknown: ['checking…', ''] };
 function waitBlock(t) {
-  const list = waitsOf(t.ticket);
-  if (!list.length) return null;
+  const list = waitsOf(t.ticket).map(w => ({ ...w, from: t.ticket })), back = linksTo(t.ticket);
+  if (!list.length && !back.length) return null;
   const step = (state, ...kids) => el('li', { class: state }, ...kids);
-  return el('div', { class: 'next steps waits' }, el('b', {}, 'Waits on'), list.map((w, i) => {
-    const st = waitState(w), j = w.on ? jiraOf(w.on) : null;
+  // The other side's view: someone links to this ticket.
+  const backRows = back.map(w => {
+    const dir = linkDir(w.from, w), [word, cls] = DIR_PILL[dir];
+    const text = dir === 'waits' ? `${w.from} waits on this ticket: once its PR merges and the line build passes, QA retests ${w.from}.`
+      : dir === 'together' ? `${w.from} is linked to this ticket and both have open PRs; merge them in step.`
+      : dir === 'landed' ? `${w.from} needed this fix; it is on a passed line build now.` : `Linked from ${w.from}.`;
+    return el('ul', {}, step(dir === 'waits' ? 'me' : dir === 'landed' ? 'ok' : 'wait', el('div', {}, el('b', {}, w.from), ' ', pill(word === 'waits on it' ? 'waits on this' : word, cls), ` ${text}`),
+      w.why ? el('div', { class: 'muted small' }, w.why) : null));
+  });
+  return el('div', { class: 'next steps waits' }, el('b', {}, 'Links'), backRows, list.map((w, i) => {
+    const st = waitState(w), j = w.on ? jiraOf(w.on) : null, dir = linkDir(t.ticket, w), [word, cls] = DIR_PILL[dir];
     const prLinkEl = w.pr ? (st.open?.Url || st.open?.url || st.merged?.url ? el('a', { href: st.open?.Url || st.open?.url || st.merged.url }, w.pr) : w.pr) : null;
     const rows = [];
-    rows.push(step('me', el('div', {}, w.on ? el('b', {}, w.on) : null, w.on && j?.status ? ` (Jira: ${j.status})` : '', w.on ? ': ' : '', w.why),
+    const head = dir === 'waits' ? `${t.ticket} waits on ${w.on || w.pr}` : dir === 'together' ? `${t.ticket} and ${w.on || w.pr} both have open PRs` : dir === 'landed' ? `${w.on || w.pr} has landed` : `Linked to ${w.on || w.pr}`;
+    rows.push(step(dir === 'landed' ? 'ok' : dir === 'waits' ? 'me' : 'wait', el('div', {}, pill(dir === 'waits' ? 'waiting' : word, cls), ' ', el('b', {}, head), w.on && j?.status ? ` (Jira: ${j.status})` : '',
+        w.why ? el('div', { class: 'muted small' }, w.why) : null),
       el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'ticket.wait.remove', 'data-ticket': t.ticket, 'data-index': String(i),
-        'data-confirm': `Remove this wait from ${t.ticket}?\n\n${w.on || w.pr}: ${w.why}` }, 'Remove')));
-    if (st.phase === 'open') {
+        'data-confirm': `Remove the link from ${t.ticket} to ${w.on || w.pr}?${w.why ? `\n\n${w.why}` : ''}` }, 'Remove')));
+    if (dir === 'together') rows.push(step('todo', `Neither has landed yet. Once ${w.on || w.pr} merges and its line build passes, ${t.ticket} counts as waiting on it if its own PRs are done by then.`));
+    else if (st.phase === 'open') {
       const p = st.open, mine = p.WaitingOn === 'me';
       rows.push(step(mine ? 'me' : 'wait', prLinkEl, ` is open: ${p.Needed || p.Next || (p.approvedBy ? `${p.devApprovals ?? p.approvedBy.length} approval(s)` : 'waiting')}`,
         mine ? '' : '. Not your move: it merges once a second reviewer approves.'));
@@ -406,7 +434,7 @@ function waitBlock(t) {
       rows.push(step(st.phase === 'built' ? 'ok' : st.phase === 'buildfail' ? 'me' : 'wait',
         b?.url ? el('a', { href: b.url }, `${m.base} build #${b.number ?? '?'}`) : `${m.base} build`,
         st.phase === 'built' ? ' passed: it carries the fix.' : st.phase === 'buildfail' ? ` ${b.state.toLowerCase()}: check the build.` : b ? ' is running.' : ' has not started yet.'));
-      if (st.phase === 'built') rows.push(step('me', el('b', {}, `Ask QA to retest ${t.ticket}`), ` on the ${m.base} build #${b?.number ?? '?'} (or later), then remove this wait.`));
+      if (st.phase === 'built') rows.push(step('me', el('b', {}, `Ask QA to retest ${t.ticket}`), ` on the ${m.base} build #${b?.number ?? '?'} (or later), then remove this link.`));
     } else rows.push(step('wait', st.phase === 'nodata' ? (!S.prs ? 'Reading PR status from GitHub…' : 'PR status unknown: GitHub could not be read.')
       : `${w.pr || w.on} is not among my open or recently merged PRs; check it on GitHub.`));
     return el('ul', {}, rows);
@@ -1384,7 +1412,7 @@ $('wait-form').addEventListener('submit', async e => {
   if (submit.disabled) return;
   try {
     await busy(submit, () => command('ticket.wait.add', Object.fromEntries(new FormData(f).entries()), false));
-    toast(`Saved: ${f.elements.namedItem('ticket').value} waits on ${f.elements.namedItem('on').value || f.elements.namedItem('pr').value}.`);
+    toast(`Linked ${f.elements.namedItem('ticket').value} to ${f.elements.namedItem('on').value || f.elements.namedItem('pr').value}.`);
     f.reset(); $('wait-dialog').close();
   } catch (err) { $('wait-error').textContent = err.message; $('wait-error').hidden = false; } // a toast would sit under the modal
 });

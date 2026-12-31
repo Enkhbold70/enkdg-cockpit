@@ -76,6 +76,8 @@ test('a ticket can wait on another ticket or PR, and the wait can be removed', a
   assert.equal(readWaits(dir).items['RPI-2228'][0].on, 'RPI-2089');
   removeWait(dir, 'RPI-2228', 0);
   assert.deepEqual(readWaits(dir).items, {});
+  addWait(dir, { ticket: '2300', on: '2301' }); // the note is optional
+  assert.equal(readWaits(dir).items['RPI-2300'][0].why, '');
 });
 
 test('askKind offers Yes/No only for a plain yes/no question', async () => {
