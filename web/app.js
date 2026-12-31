@@ -415,16 +415,13 @@ function timeline(t) {
   const mode = t.stage.mode === 'dry' ? 'Dry run (local check only, not the delivery)' : t.stage.mode === 'resume' ? 'Resumed run' : 'Last /ticket-work run';
   const end = last.status === 'BLOCKED' ? `stopped at ${last.name}${last.wait ? ` (${last.wait})` : ''}`
     : ['FAIL', 'FAILED'].includes(last.status) ? `failed at ${last.name}` : last.status === 'OPEN' ? `now in ${last.name}` : `ended with ${last.name} ${last.status}`;
-  const label = `${mode} · ${end} · ${plural(rows.length, 'stage')}${t.stage.runs > 1 ? ` · run ${t.stage.runs} of ${t.stage.runs}` : ''}`;
-  const split = [`${spanDur(tot.elapsed)} elapsed`, `${spanDur(tot.work)} in stages`, tot.you ? `${spanDur(tot.you)} waiting for you` : null, tot.idle ? `${spanDur(tot.idle)} not clocked` : null].filter(Boolean).join(' · ');
+  // The split and the gap reasons live in the drawer's Progress tab; the card keeps one line.
+  const label = `${mode} · ${end} · ${spanDur(tot.elapsed)}${t.stage.runs > 1 ? ` · run ${t.stage.runs} of ${t.stage.runs}` : ''}`;
   const tip = x => x.gap ? `${spanDur(x.ms)} · ${clock(x.start)}–${clock(x.end)} · ${x.why}` : [x.name, x.status, spanDur(x.ms), x.wait && `waited: ${x.wait}`, x.start && `${clock(x.start)}–${clock(x.end)}`].filter(Boolean).join(' · ');
   const weight = Math.max(tot.elapsed, 1) / 80;
-  const bigGaps = spans.filter(x => x.gap && x.ms >= 5 * 60_000);
-  return el('div', { class: 'timeline', title: 'Click the card for every stage with its start and end times.' },
+  return el('div', { class: 'timeline', title: 'Click the card for every stage and gap with its times and reason.' },
     el('span', { class: 'tl-bar' }, spans.map(x => el('span', { class: x.gap ? `tl-seg gap${x.you ? ' you' : ''}` : `tl-seg ${STAGE_CLS[x.status] ?? ''}`, style: `flex-grow: ${Math.max(x.ms, weight)}`, title: tip(x) }))),
-    el('span', { class: 'muted small' }, label),
-    el('span', { class: 'muted small' }, split),
-    bigGaps.map(g => el('span', { class: `small tl-gap${g.you ? ' you' : ''}` }, el('b', {}, spanDur(g.ms)), ` gap ${clock(g.start)}–${clock(g.end)}: ${g.why}`)));
+    el('span', { class: 'muted small' }, label));
 }
 // Package builds on the lines the ticket's PRs merged into (Jenkins statuses on the merge commits).
 const LB_STATE = { SUCCESS: ['green', 'passed'], FAILURE: ['red', 'failed'], ERROR: ['red', 'error'], PENDING: ['blue', 'running'] };

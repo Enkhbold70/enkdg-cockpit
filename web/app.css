@@ -544,8 +544,6 @@ table.grid-table tr:hover td { background: var(--bg2); }
 /* Gaps between stages: hatched grey when nothing was clocked, hatched amber while the run waited for you. */
 .tl-seg.gap { background: repeating-linear-gradient(135deg, var(--gray-soft) 0 3px, transparent 3px 6px); }
 .tl-seg.gap.you { background: repeating-linear-gradient(135deg, var(--amber) 0 3px, transparent 3px 6px); opacity: .7; }
-.tl-gap { color: var(--muted); } .tl-gap.you { color: var(--amber); }
-.tl-gap b { font-variant-numeric: tabular-nums; }
 table.stages tr.gap td { background: var(--gray-soft); font-style: italic; }
 table.stages tr.gap.you td { background: var(--amber-soft); }
 table.stages tr.gap .muted.small { font-style: normal; white-space: normal; }
