@@ -166,6 +166,7 @@ export class SessionHost extends EventEmitter {
     const gone = (why: string) => {
       if (this.live.get(s.id) !== p) return; // stopped on purpose or replaced
       this.live.delete(s.id);
+      this.emit('ended', s);
       const tail = err.split('\n').filter(x => x.trim() && !/MCP servers blocked/.test(x)).slice(-3).join(' ');
       if (s.status === 'waiting') {
         this.set(s, s.oneShot ? { status: 'stopped' } : { status: 'stopped', message: 'Session ended. Send a message to resume.' });

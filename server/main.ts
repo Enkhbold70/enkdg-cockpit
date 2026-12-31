@@ -58,6 +58,8 @@ const script = (file: string, args: string[]) =>
 
 const host = new SessionHost({ dataDir: DATA, claudeExe: claudeExe(cfg), baseEnv, maxLive: cfg.maxLive });
 host.on('change', () => publish());
+// A review run just posted on GitHub: reread the requests now, not at the next 5-minute poll.
+host.on('ended', (s: { kind?: string }) => { if (s.kind === 'review' || s.kind === 'pr-fix') void refreshAsync('requests'); });
 const labs = new LabRunner({ dataDir: DATA, devopsDir: path.join(cfg.toolsDir, 'devops'), baseEnv, cwd: cfg.devRoot });
 labs.on('change', () => publish());
 const checkpoints = async (vm: string) => (await vmHostInfo(cfg, vm, true)).checkpoints.map(c => c.name);
