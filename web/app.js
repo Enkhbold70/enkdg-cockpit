@@ -378,7 +378,10 @@ function ticketCard(t, queue) {
     el('div', { class: 'foot' },
       el('span', {}, [`Updated ${ago(t.lastActivity || t.audit?.updated || t.updated)}`, t.idleHours != null && `idle ${t.idleHours} h`].filter(Boolean).join(' · ')),
       el('span', { class: 'actions' }, t.status === 'active' ? el('button', { type: 'button', class: 'ghost sm', 'data-wait-for': t.ticket,
-        title: 'Link this ticket to another ticket or PR; the cockpit works out which side waits on which' }, icon('link'), 'Link…') : null, cardActions(t, q, running))));
+        title: 'Link this ticket to another ticket or PR; the cockpit works out which side waits on which' }, icon('link'), 'Link…') : null,
+        running ? null : el('button', { type: 'button', class: 'ghost sm', 'data-run-form': t.ticket,
+          title: 'Open the run form filled with this ticket, its line and repos: pick dry or real, VM and --wait-ci there' }, 'Run…'),
+        cardActions(t, q, running))));
 }
 // ---------------------------------------------------------------- waits: what a ticket needs from outside itself
 // E.g. RPI-2228 waits on RPI-2089's PR: the card follows that PR to its merge and the line build, then says what to do.
@@ -1442,6 +1445,20 @@ document.addEventListener('click', e => {
   const f = $('wait-form');
   f.reset(); f.elements.namedItem('ticket').value = b.dataset.waitFor; $('wait-error').hidden = true;
   $('wait-dialog').showModal(); f.elements.namedItem('on').focus();
+}, true);
+// "Run…" from a card: the run form, filled from the ticket file, so a new round needs no typing.
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-run-form]');
+  if (!b) return;
+  e.stopPropagation();
+  const t = (S.tickets?.items || []).find(x => x.ticket === b.dataset.runForm), f = $('ticket-form');
+  if (f.hidden) toggleForm('ticket-form', 'ticket-new', 'Run a ticket', 'ticket');
+  f.reset();
+  f.elements.namedItem('ticket').value = b.dataset.runForm;
+  f.elements.namedItem('line').value = t?.line || '';
+  const names = new Set((t?.repos || []).map(r => r.name));
+  for (const c of f.querySelectorAll('input[name=repos]')) c.checked = names.has(c.value);
+  previewTicket();
 }, true);
 $('wait-cancel').addEventListener('click', () => $('wait-dialog').close());
 $('wait-dialog').addEventListener('click', e => { if (e.target === e.currentTarget) e.currentTarget.close(); }); // click on the backdrop
