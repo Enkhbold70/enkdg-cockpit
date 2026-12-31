@@ -1542,11 +1542,6 @@ function renderProjects() {
   $('projects-count').textContent = `${sec.items.filter(p => p.status === 'active').length} active`;
   fill('projects-list', errLine(sec), sec.items.length ? sec.items.map(p => projectCard(p)) : empty('No projects yet. Add one for longer work (Shift4, RFID, a demo) or for an idea that has no ticket yet.'));
 }
-function renderDashProjects() {
-  const act = (S.projects?.items || []).filter(p => p.status === 'active');
-  $('dash-projects-count').textContent = String(act.length);
-  fill('dash-projects', act.length ? act.map(p => projectCard(p, true)) : empty('No active projects. Add one under Projects.'));
-}
 
 // Message drafts survive re-renders; the focused composer gets its focus back.
 const drafts = new Map();
@@ -2153,7 +2148,7 @@ document.addEventListener('click', e => { const b = e.target.closest?.('[data-se
 function render() {
   if (!S) return;
   const d = derive();
-  for (const f of [renderNav, renderStatus, renderHeader, renderHealth, renderStats, renderNeeds, renderLive, renderDashProjects, renderTickets, renderProjects, renderCi, renderPrs, renderSessions, renderSchedules, renderVms, renderRepos, renderSettings, renderForms, renderDrawerHead]) {
+  for (const f of [renderNav, renderStatus, renderHeader, renderHealth, renderStats, renderNeeds, renderLive, renderTickets, renderProjects, renderCi, renderPrs, renderSessions, renderSchedules, renderVms, renderRepos, renderSettings, renderForms, renderDrawerHead]) {
     try { f(d); } catch (e) { console.error(f.name, e); }
   }
   const needN = needRows(d).length;
