@@ -781,7 +781,13 @@ function myReview(pr) {
 const reviewedAtHead = r => { const m = myReview(r.pr); return !!m && !!r.head && m.sha === r.head; };
 const dismissed = r => r.myLast?.state === 'DISMISSED' && !reviewedAtHead(r);
 // The author answered (comment or thread reply) after my latest review, even without a new commit.
-const replied = r => { const at = myReview(r.pr)?.at || r.myLast?.at; return !!at && !!r.authorAt && r.authorAt > at; };
+// My own later comment counts as answering, so the reply no longer waits on me.
+const replied = r => {
+  const rev = myReview(r.pr)?.at || r.myLast?.at;
+  if (!rev || !r.authorAt) return false;
+  const at = r.myCommentAt && r.myCommentAt > rev ? r.myCommentAt : rev;
+  return r.authorAt > at;
+};
 const involved = r => r.involved !== false;
 // An approval queued at this head waits for my OK, so the PR still waits on me (To review, not Reviewed by me).
 const awaitingOk = r => !r.enough && (S.reviews?.items?.approvals || []).some(x => x.pr === r.pr);

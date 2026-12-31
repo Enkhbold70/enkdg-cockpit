@@ -444,6 +444,7 @@ export interface ReviewRequest {
   myLast?: { state: string; at: string; commit: string };
   /** Latest comment or review by the author, to see a reply that came after my review. */
   authorAt?: string;
+  myCommentAt?: string;
   /** False for an open PR I am neither requested on nor reviewed (the All open tab). */
   involved?: boolean;
   /** My team (cfg.devTeam) was asked to review; GitHub drops that request once any member reviews. */
@@ -535,6 +536,8 @@ export async function readReviewRequests(cfg: Config): Promise<Section<ReviewReq
         title: n.title, url: n.url, author, head: n.headRefOid, createdAt: n.createdAt, updatedAt: n.updatedAt,
         approvedBy, changesBy: by('CHANGES_REQUESTED'), commentedBy, devApprovals, enough: devApprovals >= cfg.reviewApprovalsEnough,
         myLast: my ? { state: my.state, at: my.submittedAt, commit: my.commit?.oid ?? '' } : undefined,
+        // My own PR comment answers the author too, so a reply before it is not waiting on me.
+        myCommentAt: (n.comments?.nodes ?? []).filter((x: any) => x.author?.login === me).map((x: any) => x.createdAt).sort().pop(),
         authorAt: [...(n.comments?.nodes ?? []).filter((x: any) => x.author?.login === author).map((x: any) => x.createdAt),
           ...(n.reviews?.nodes ?? []).filter((x: any) => x.author?.login === author && x.submittedAt).map((x: any) => x.submittedAt)].sort().pop(),
         involved: i < involved || !!viaTeam, viaTeam,
