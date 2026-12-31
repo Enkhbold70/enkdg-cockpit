@@ -319,9 +319,11 @@ function runLine(t) {
     el('span', {}, el('b', {}, 'Closing'), ` · /tickets finish in its own window · PID ${closing.pid} · opened ${ago(closing.started)}`));
   if (a?.idle) return el('div', { class: 'run' }, el('span', { class: 'dot' }),
     el('span', {}, el('b', {}, 'Window open · idle'), ` · nothing running since ${ago(a.idleSince)} · PID ${a.pid}`), closeWinBtn(t.ticket, a));
+  // A real run typed into a window opened with --dry: the ticket file shows a run newer than the window.
+  const dry = a?.dry && !(st?.mode && st.mode !== 'dry' && Date.parse(st.runStarted) > Date.parse(a.started));
   if (a) return el('div', { class: 'run on' }, el('span', { class: 'dot green pulse' }),
     // A dry run never writes the ticket file, so its stage there belongs to an older run.
-    el('span', {}, el('b', {}, a.dry ? 'Dry run' : 'Running'), ` · ${a.dry ? 'local validation only, the stage below is from an older run' : stage || 'starting'} · PID ${a.pid} · started ${ago(a.started)}`));
+    el('span', {}, el('b', {}, dry ? 'Dry run' : 'Running'), ` · ${dry ? 'local validation only, the stage below is from an older run' : stage || 'starting'} · PID ${a.pid} · started ${ago(a.started)}`));
   if (S.agents && !S.agents.error) return el('div', { class: 'run' }, el('span', { class: 'dot' }),
     el('span', { class: 'muted' }, ['Not running', stage && `last stage: ${stage}`].filter(Boolean).join(' · ')));
   return null;
