@@ -1668,6 +1668,9 @@ function renderRepos() {
 // ---------------------------------------------------------------- ticket drawer
 // Clicking a ticket card opens its stage timing, the session's live activity, the audit and the CI entry.
 const drawer = { key: null, kind: 'ticket', tab: 'progress', data: null, error: null, timer: null, stick: true };
+const dayOf = iso => iso ? new Date(iso).toLocaleDateString('en-US', { timeZone: S?.timeZone, month: 'short', day: 'numeric' }) : '';
+// "Dec 29 21:40:06" on the first row of a day, the bare time after it, so a run across midnight reads right.
+const dayClock = () => { let last = ''; return iso => { if (!iso) return ''; const d = dayOf(iso), t = clock(iso); if (d === last) return t; last = d; return `${d} ${t}`; }; };
 const clock = iso => iso ? new Date(iso).toLocaleTimeString([], { timeZone: S?.timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }) : '';
 const mins = (a, b) => { const m = Math.max(0, Math.round((new Date(b || Date.now()) - new Date(a)) / 60000)); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
 
@@ -1973,25 +1976,25 @@ function progressTab(d) {
   };
   const table = run => el('table', { class: 'stages' },
     el('thead', {}, el('tr', {}, ['Stage', 'Start', 'End', 'Took', 'Status'].map(h => el('th', {}, h)))),
-    el('tbody', {}, withJira(spansOf(run), eventsOf(run)).map(r => {
+    el('tbody', {}, (() => { const at = dayClock(), end = (s, e) => !e ? '' : dayOf(e) === dayOf(s) ? clock(e) : `${dayOf(e)} ${clock(e)}`; return withJira(spansOf(run), eventsOf(run)).map(r => {
       if (r.jira) return el('tr', { class: 'jira' },
         el('td', {}, el('span', { class: 'dot blue' }), el('b', {}, 'Jira: '), r.text, el('div', { class: 'muted small' }, `by ${r.by}`)),
-        el('td', { class: 'mono', title: r.approx ? 'Approximate: the audit gives only the section start' : null }, `${r.approx ? '~' : ''}${clock(r.at)}`),
+        el('td', { class: 'mono', title: r.approx ? 'Approximate: the audit gives only the section start' : null }, `${r.approx ? '~' : ''}${at(r.at)}`),
         el('td', {}, ''), el('td', {}, ''), el('td', {}, pill('Jira', 'blue')));
       if (r.gap) return el('tr', { class: `gap${r.you ? ' you' : ''}` },
         el('td', {}, el('span', { class: `dot ${r.you ? 'amber' : ''}` }), r.you ? 'Waiting for you' : 'Not clocked', el('div', { class: 'muted small' }, r.why)),
-        el('td', { class: 'mono' }, clock(r.start)), el('td', { class: 'mono' }, clock(r.end)), el('td', {}, spanDur(r.ms)), el('td', {}, pill('gap', r.you ? 'amber' : '')));
+        el('td', { class: 'mono' }, at(r.start)), el('td', { class: 'mono' }, end(r.start, r.end)), el('td', {}, spanDur(r.ms)), el('td', {}, pill('gap', r.you ? 'amber' : '')));
       const open = r.status === 'OPEN';
       return el('tr', { class: open ? 'open' : r.status === 'FAIL' ? 'fail' : '' },
         el('td', {}, open ? el('span', { class: 'dot green pulse' }) : null, r.stage),
-        el('td', { class: 'mono' }, clock(r.start)), el('td', { class: 'mono' }, open ? '…' : clock(r.end)),
+        el('td', { class: 'mono' }, at(r.start)), el('td', { class: 'mono' }, open ? '…' : end(r.start, r.end)),
         el('td', {}, open ? `${mins(r.start)} so far` : `${spanDur(r.ms)}${r.waitMin ? ` (${r.waitMin} min of it waiting${r.wait ? ` on ${r.wait}` : ''})` : ''}`),
         el('td', {}, pill(r.status || '?', open ? 'blue' : STAGE_CLS[r.status] ?? ''), r.status === 'BLOCKED' && r.wait ? el('div', { class: 'muted small' }, r.wait) : null));
-    })));
+    }); })()));
   const [cur, ...old] = d.runs;
   const tot = spanTotals(spansOf(cur));
   return [
-    el('div', { class: 'muted small' }, `Run ${cur.id || ''} · ${cur.mode || 'start'} · started ${fmt(cur.started)}`),
+    el('div', { class: 'muted small' }, `Run ${cur.id || ''} · ${cur.mode || 'start'} · started ${fmt(cur.started)} · times in ${S?.timeZone || 'local time'}`),
     el('div', { class: 'small' }, el('b', {}, `${spanDur(tot.elapsed)} elapsed`), ` = ${spanDur(tot.work)} in stages`,
       tot.you ? ` + ${spanDur(tot.you)} waiting for you` : '', tot.idle ? ` + ${spanDur(tot.idle)} not clocked` : ''),
     el('div', { class: 'muted small' }, 'A gap is time between two stages. After a stage that stopped for a decision (BLOCKED) it is your wait; otherwise no stage was clocked: the session wrote notes or the audit, waited on an agent, or sat idle.'),
