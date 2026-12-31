@@ -32,6 +32,9 @@ if ($Probe) {
     exit 0
 }
 
+# Jira answers 404 to an unauthenticated issue read, so check the sign-in first or every ticket reads "not found".
+try { $null = Invoke-RestMethod -Uri "$Site/rest/api/3/myself" -Headers $headers -TimeoutSec 20 }
+catch { throw "Jira refused the saved token; run scripts\Set-JiraToken.ps1 again." }
 $items = @{}
 foreach ($key in ($Keys -split ',')) {
     try {
