@@ -494,6 +494,13 @@ table.grid-table tr:hover td { background: var(--bg2); }
 
 /* stage timeline */
 .timeline { margin: 6px 0 2px; display: grid; gap: 3px; cursor: pointer; }
+.life { display: flex; align-items: center; gap: 0; margin: 6px 0 2px; font-size: 12px; flex-wrap: wrap; }
+.life-step { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); padding: 2px 8px; border-radius: 999px; }
+.life-step + .life-step::before { content: ''; width: 14px; height: 1px; background: var(--line); margin-right: 8px; }
+.life-step.ok { color: var(--text); }
+.life-step.now { color: var(--blue); font-weight: 600; background: color-mix(in srgb, var(--blue) 10%, transparent); }
+.life-step.me { color: var(--amber); font-weight: 600; background: color-mix(in srgb, var(--amber) 12%, transparent); }
+.life-step.bad { color: var(--red); font-weight: 600; }
 .tl-bar { display: flex; gap: 2px; height: 8px; border-radius: 4px; overflow: hidden; }
 .tl-seg { min-width: 3px; background: var(--gray-soft); }
 .tl-seg.green { background: var(--green); } .tl-seg.blue { background: var(--blue); } .tl-seg.red { background: var(--red); }

@@ -50,6 +50,15 @@ function el(tag, attrs, ...kids) {
 const pill = (text, cls = '', title) => el('span', { class: `pill ${cls}`, title }, text);
 const dot = (cls = '') => el('span', { class: `dot ${cls}` });
 const fill = (id, ...kids) => $(id).replaceChildren(...kids.flat(Infinity).filter(k => k != null && k !== false));
+// Like fill, but leaves the DOM alone when the markup is unchanged: every SSE update re-rendered the cards and they blinked.
+const lastMarkup = new Map();
+function fillStable(id, ...kids) {
+  const nodes = kids.flat(Infinity).filter(k => k != null && k !== false);
+  const sig = nodes.map(n => n.outerHTML ?? n.textContent).join('\u0000');
+  if (lastMarkup.get(id) === sig && $(id).childNodes.length === nodes.length) return;
+  lastMarkup.set(id, sig);
+  $(id).replaceChildren(...nodes);
+}
 // A reader that failed: one short line; when it kept its last good data, say how old that data is.
 const shortErr = t => String(t || '').split(/\r?\n/).map(l => l.trim()).find(l => l && !/^(At |\+ |CategoryInfo|FullyQualifiedErrorId)/.test(l))?.replace(/\s+At [A-Z]:\\.*$/i, '') || '';
 const netErr = t => /error connecting to|could not resolve|ENOTFOUND|timed out|unable to connect|check your internet connection/i.test(t || '');
@@ -306,6 +315,29 @@ function runLine(t) {
     el('span', { class: 'muted' }, ['Not running', stage && `last stage: ${stage}`].filter(Boolean).join(' · ')));
   return null;
 }
+// Where the ticket is in its whole life, as five steps: code → CI build → PR review → QA → finished.
+// ok = done, now = in progress (pulses), me = your move, bad = failed, '' = not yet.
+function lifecycle(t, q, running) {
+  const j = jiraOf(t.ticket), open = openPrsOf(t.ticket), merged = S.lines?.items?.[t.ticket] || [];
+  const st = t.stage, closed = t.status !== 'active';
+  const qaDone = j?.category === 'done', failedQa = j?.status === 'Failed QA';
+  const steps = [
+    ['Code', q || closed || open.length || merged.length ? ['ok', q ? 'Handed to CI' : 'Done'] : running ? ['now', st?.name ? `Running ${st.name}` : 'Running']
+      : st?.status === 'BLOCKED' ? ['me', `Stopped at ${st.name}${st.wait ? `: ${st.wait}` : ''}`] : st ? ['', `Last stage ${st.name}`] : ['', 'Not started']],
+    ['CI build', !q ? (closed ? ['ok', 'Done'] : ['', 'Not in the CI queue']) : ['DONE', 'READY'].includes(q.status) ? ['ok', `Build #${q.package?.number ?? '?'} passed`]
+      : ['FAILED', 'RELEASED', 'NO_RUN', 'INSTALLER_MISSING'].includes(q.status) ? ['bad', `CI ${q.status}`] : ['now', `CI ${q.status}`]],
+    ['Review', merged.length && !open.length ? ['ok', `Merged ${merged.map(m => m.pr).join(', ')}`]
+      : open.some(p => p.WaitingOn === 'me') ? ['me', 'A PR waits on you'] : open.length ? ['now', `${open.map(p => p.PR).join(', ')}: ${open[0].Needed || 'waiting for reviewers'}`]
+      : closed ? ['ok', 'Done'] : ['', 'No PR yet']],
+    ['QA', qaDone ? ['ok', `Jira ${j.status}`] : failedQa ? [waitsOf(t.ticket).some(waitOpen) ? 'now' : 'bad', 'Failed QA']
+      : j?.status && /QA/i.test(j.status) ? ['now', `Jira ${j.status}`]
+      : !j?.status && !closed && q && ['DONE', 'READY'].includes(q.status) ? ['now', 'QA tests the installer (Jira status not readable here)']
+      : ['', j?.status ? `Jira ${j.status}` : 'Not yet']],
+    ['Finished', closed ? ['ok', 'Run closed'] : ['', 'Open']],
+  ];
+  return el('div', { class: 'life' }, steps.map(([name, [cls, tip]]) =>
+    el('span', { class: `life-step ${cls}`, title: `${name}: ${tip}` }, el('span', { class: `dot ${{ ok: 'green', now: 'blue pulse', me: 'amber', bad: 'red' }[cls] ?? ''}` }), name)));
+}
 function ticketCard(t, queue) {
   const q = queue.get(t.ticket), running = (!!agentOf(t.ticket) && !agentOf(t.ticket).idle) || !!closingOf(t.ticket);
   const idle = t.status === 'active' && (t.idleHours ?? 0) >= 24;
@@ -325,6 +357,7 @@ function ticketCard(t, queue) {
         el('div', { class: 'tc-main' },
           t.error ? el('div', { class: 'err' }, t.error) : null,
           t.status === 'active' || running ? runLine(t) : null,
+          lifecycle(t, q, running),
           timeline(t),
           t.audit?.last?.length ? el('div', { class: 'last', title: t.audit.last.join('\n') }, t.audit.last.at(-1)) : null,
           t.status === 'active' ? lineBuilds(t.ticket) : null),
@@ -591,11 +624,11 @@ function renderTickets(d) {
   const queue = new Map((S.queue?.items || []).map(e => [e.ticket, e]));
   $('tickets-count').textContent = `${d.active.length} active · ${sec.items.length} total`;
   const loose = looseAgents();
-  fill('tickets-active', errLine(sec), d.active.length || loose.length
+  fillStable('tickets-active', errLine(sec), d.active.length || loose.length
     ? [loose.map(looseCard), d.active.map(t => ticketCard(t, queue))] : empty('No ticket has moved in the last 24 hours.'));
   $('tickets-idle-wrap').hidden = !d.idle.length;
   fill('tickets-idle-sum', icon('chevron'), `${plural(d.idle.length, 'idle or closed ticket')}`);
-  fill('tickets-idle', d.idle.map(t => ticketCard(t, queue)));
+  fillStable('tickets-idle', d.idle.map(t => ticketCard(t, queue)));
 }
 
 // "45 min", "2 h 05 min", "3 d 4 h".
@@ -1128,6 +1161,7 @@ const cmdKey = ds => `${ds.cmd}:${ds.id || ds.pr || ds.ticket || ''}`;
 function applyPending() {
   for (const b of document.querySelectorAll('button[data-cmd]')) {
     const on = pending.has(cmdKey(b.dataset));
+    if (!on && !b.classList.contains('busy')) continue; // keep a button the render disabled on purpose
     b.disabled = on;
     b.classList.toggle('busy', on);
     if (on && !b.querySelector('.spin')) b.prepend(el('span', { class: 'spin', 'aria-hidden': 'true' }));
