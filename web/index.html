@@ -50,7 +50,9 @@
         <div class="panel">
           <div class="panel-head"><h2>Tickets</h2><span id="tickets-count" class="pill"></span>
             <button id="ticket-new" class="primary sm" type="button">Run a ticket</button></div>
-          <form id="ticket-form" class="form" hidden autocomplete="off">
+          <dialog id="ticket-dialog" class="modal" aria-labelledby="ticket-title">
+          <form id="ticket-form" class="form" autocomplete="off">
+            <h3 id="ticket-title">Run a ticket</h3>
             <div class="grid">
               <label>Ticket <input name="ticket" placeholder="RPI-1234" required pattern="(?:[Rr][Pp][Ii]-)?\d{1,6}"></label>
               <label>Line <input name="line" list="lines" placeholder="Release/2.5.6, RPI-43, main"></label>
@@ -72,6 +74,7 @@
             <div class="actions"><button class="primary" type="submit">Open terminal window</button>
               <button class="ghost" type="button" id="ticket-cancel">Cancel</button></div>
           </form>
+          </dialog>
           <dialog id="wait-dialog" class="modal" aria-labelledby="wait-title">
           <form id="wait-form" class="form" autocomplete="off">
             <h3 id="wait-title">Link to a ticket or PR</h3>

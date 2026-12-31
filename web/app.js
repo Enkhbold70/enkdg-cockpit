@@ -1466,8 +1466,13 @@ function toggleForm(formId, buttonId, openLabel, focusName) {
   b.setAttribute('aria-expanded', String(open));
   if (open) { f.classList.remove('flash'); void f.offsetWidth; f.classList.add('flash'); f.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); f.elements.namedItem(focusName).focus(); }
 }
-$('ticket-new').addEventListener('click', () => { toggleForm('ticket-form', 'ticket-new', 'Run a ticket', 'ticket'); previewTicket(); });
-$('ticket-cancel').addEventListener('click', () => toggleForm('ticket-form', 'ticket-new', 'Run a ticket', 'ticket'));
+// The run form is a modal dialog (Esc, Cancel or a click on the backdrop closes it).
+function openTicketDialog(focusName = 'ticket') {
+  $('ticket-dialog').showModal(); previewTicket(); $('ticket-form').elements.namedItem(focusName).focus();
+}
+$('ticket-new').addEventListener('click', () => { $('ticket-form').reset(); openTicketDialog(); });
+$('ticket-cancel').addEventListener('click', () => $('ticket-dialog').close());
+$('ticket-dialog').addEventListener('click', e => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 $('ticket-form').addEventListener('input', previewTicket);
 $('ticket-form').addEventListener('submit', async e => {
   e.preventDefault();
@@ -1478,7 +1483,7 @@ $('ticket-form').addEventListener('submit', async e => {
   try {
     const r = await busy(submit, () => command('ticket.launch', ticketForm(), true));
     toast(`Terminal window opened: ${r.prompt}`);
-    f.reset(); toggleForm('ticket-form', 'ticket-new', 'Run a ticket', 'ticket');
+    f.reset(); $('ticket-dialog').close();
   } catch (err) { toast(err.message, true); }
 });
 
@@ -1511,13 +1516,12 @@ document.addEventListener('click', e => {
   if (!b) return;
   e.stopPropagation();
   const t = (S.tickets?.items || []).find(x => x.ticket === b.dataset.runForm), f = $('ticket-form');
-  if (f.hidden) toggleForm('ticket-form', 'ticket-new', 'Run a ticket', 'ticket');
   f.reset();
   f.elements.namedItem('ticket').value = b.dataset.runForm;
   f.elements.namedItem('line').value = t?.line || '';
   const names = new Set((t?.repos || []).map(r => r.name));
   for (const c of f.querySelectorAll('input[name=repos]')) c.checked = names.has(c.value);
-  previewTicket();
+  openTicketDialog('vm');
 }, true);
 $('wait-cancel').addEventListener('click', () => $('wait-dialog').close());
 $('wait-dialog').addEventListener('click', e => { if (e.target === e.currentTarget) e.currentTarget.close(); }); // click on the backdrop

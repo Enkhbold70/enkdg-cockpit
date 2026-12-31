@@ -501,6 +501,7 @@ dialog.modal::backdrop { background: rgba(15, 23, 42, .45); }
 dialog.modal[open] { animation: fade .15s ease; }
 dialog.modal .form { margin: 0; border: 0; box-shadow: none; padding: 18px 20px; }
 dialog.modal h3 { margin: 0 0 4px; }
+#ticket-dialog { width: min(720px, calc(100vw - 32px)); }
 .timeline { margin: 6px 0 2px; display: grid; gap: 3px; cursor: pointer; }
 .life { display: flex; align-items: center; gap: 0; margin: 6px 0 2px; font-size: 12px; flex-wrap: wrap; }
 .life-step { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); padding: 2px 8px; border-radius: 999px; }
