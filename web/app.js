@@ -770,7 +770,9 @@ const dismissed = r => r.myLast?.state === 'DISMISSED' && !reviewedAtHead(r);
 // The author answered (comment or thread reply) after my latest review, even without a new commit.
 const replied = r => { const at = myReview(r.pr)?.at || r.myLast?.at; return !!at && !!r.authorAt && r.authorAt > at; };
 const involved = r => r.involved !== false;
-const needsMyReview = r => involved(r) && !r.enough && (!reviewedAtHead(r) || replied(r));
+// An approval queued at this head waits for my OK, so the PR still waits on me (To review, not Reviewed by me).
+const awaitingOk = r => !r.enough && (S.reviews?.items?.approvals || []).some(x => x.pr === r.pr);
+const needsMyReview = r => involved(r) && !r.enough && (awaitingOk(r) || !reviewedAtHead(r) || replied(r));
 const reviewing = pr => (S.sessions || []).find(s => s.live && s.subject === `review:${pr}`);
 
 // Compact row parts: short login, ticket key, repo, age, and small chips instead of long " · " lines.
@@ -841,7 +843,7 @@ function prFixBanner(d) {
 function renderPrs(d) {
   prFixBanner(d);
   const reqs = S.requests?.items || [];
-  const reviewedN = reqs.filter(r => involved(r) && reviewedAtHead(r) && !replied(r)).length;
+  const reviewedN = reqs.filter(r => involved(r) && reviewedAtHead(r) && !replied(r) && !awaitingOk(r)).length;
   const tabs = [['review', 'To review', d.toReview.length], ['reviewed', 'Reviewed by me', reviewedN], ['mine', 'Mine', d.prsMine.length],
     ['all', 'All open', reqs.filter(r => !involved(r)).length],
     ['history', 'Auto-review history', (S.reviews?.items?.reviewed || []).length]];
@@ -934,8 +936,9 @@ function renderToReview(tab) {
   const all = sec.items.filter(r => prMatch(r.pr, r.title, r.author, r.authorName, r.base, r.branch));
   const items = all.filter(involved);
   const open = items.filter(needsMyReview);
-  const outdated = open.filter(r => myReview(r.pr) || dismissed(r)), fresh = open.filter(r => !outdated.includes(r));
-  const reviewed = items.filter(r => reviewedAtHead(r) && !replied(r));
+  const okWait = open.filter(awaitingOk), rest = open.filter(r => !okWait.includes(r));
+  const outdated = rest.filter(r => myReview(r.pr) || dismissed(r)), fresh = rest.filter(r => !outdated.includes(r));
+  const reviewed = items.filter(r => reviewedAtHead(r) && !replied(r) && !awaitingOk(r));
   const done = items.filter(r => r.enough && !reviewedAtHead(r));
   const lastRun = pr => (S.sessions || []).find(s => s.subject === `review:${pr}` && !s.live);
   const finishedRow = r => {
@@ -967,6 +970,8 @@ function renderToReview(tab) {
       el('span', {}, el('span', { class: `dot ${PR_STATE[k][0].replace(' pulse', '')}` }), PR_STATE[k][1]))),
     el('div', { class: 'muted small' }, `Rule: ${need} developer approvals are enough; those PRs need no more review.`,
       S.reviewLock?.held ? ` Running: ${S.reviewLock.count || 1} of 3 (${S.reviewLock.target || 'a scheduled run'}); more requests wait in the queue.` : ' Up to 3 reviews run at once.'),
+    okWait.length ? [el('div', { class: 'sub-head', title: 'Reviewed at the current head; the approval is posted only after your OK.' },
+      'Waiting for your OK', pill(String(okWait.length), 'amber')), okWait.map(row)] : null,
     // Reviewed before, but the author pushed since (or GitHub dismissed it): your review is on an older commit.
     outdated.length ? [el('div', { class: 'sub-head', title: 'You reviewed these, then the author pushed new commits or replied. Your verdict stays on GitHub.' },
       'Changed since your review', pill(String(outdated.length), 'amber')), outdated.map(row)] : null,
@@ -1958,6 +1963,16 @@ function vmCheckpoints(h) {
 }
 
 const spansOf = run => stageSpans(run.rows.map(r => ({ ...r, name: String(r.stage ?? '').replace(/Â§/g, '§'), wait: /[a-z]/i.test(String(r.waitReason ?? '')) ? String(r.waitReason).trim() : undefined })));
+const STAGE_MEANS = { PASS: 'The stage ran and its checks passed', DONE: 'Finished; the stage has no pass/fail checks', BLOCKED: 'Stopped for your decision',
+  'NOT RUN': 'Skipped: nothing to do for this stage in this run', SKIP: 'Skipped', FAIL: 'A check failed', FAILED: 'A check failed', OPEN: 'Running now' };
+// A Jira row's Status cell says what happened: the status it moved to, or that a comment was posted or edited.
+function jiraResult(r) {
+  const to = /→ (.+)$/.exec(r.text)?.[1];
+  if (to) return pill(`→ ${to}`, 'blue', `Jira status is now ${to}`);
+  if (/posted/i.test(r.text)) return pill('posted', 'green', 'A new Jira comment');
+  if (/updated/i.test(r.text)) return pill('updated', '', 'An existing Jira comment was edited');
+  return pill('Jira', 'blue');
+}
 // Stages, gaps and the run's Jira writes in one time order: a Jira row goes before the first span that starts after it.
 function withJira(spans, events) {
   const ev = [...events], out = [];
@@ -1980,7 +1995,7 @@ function progressTab(d) {
       if (r.jira) return el('tr', { class: 'jira' },
         el('td', {}, el('span', { class: 'dot blue' }), el('b', {}, 'Jira: '), r.text, el('div', { class: 'muted small' }, `by ${r.by}`)),
         el('td', { class: 'mono', title: r.approx ? 'Approximate: the audit gives only the section start' : null }, `${r.approx ? '~' : ''}${at(r.at)}`),
-        el('td', {}, ''), el('td', {}, ''), el('td', {}, pill('Jira', 'blue')));
+        el('td', {}, ''), el('td', {}, ''), el('td', {}, jiraResult(r)));
       if (r.gap) return el('tr', { class: `gap${r.you ? ' you' : ''}` },
         el('td', {}, el('span', { class: `dot ${r.you ? 'amber' : ''}` }), r.you ? 'Waiting for you' : 'Not clocked', el('div', { class: 'muted small' }, r.why)),
         el('td', { class: 'mono' }, at(r.start)), el('td', { class: 'mono' }, end(r.start, r.end)), el('td', {}, spanDur(r.ms)), el('td', {}, pill('gap', r.you ? 'amber' : '')));
@@ -1989,7 +2004,7 @@ function progressTab(d) {
         el('td', {}, open ? el('span', { class: 'dot green pulse' }) : null, r.stage),
         el('td', { class: 'mono' }, at(r.start)), el('td', { class: 'mono' }, open ? '…' : end(r.start, r.end)),
         el('td', {}, open ? `${mins(r.start)} so far` : `${spanDur(r.ms)}${r.waitMin ? ` (${r.waitMin} min of it waiting${r.wait ? ` on ${r.wait}` : ''})` : ''}`),
-        el('td', {}, pill(r.status || '?', open ? 'blue' : STAGE_CLS[r.status] ?? ''), r.status === 'BLOCKED' && r.wait ? el('div', { class: 'muted small' }, r.wait) : null));
+        el('td', {}, pill(r.status || '?', open ? 'blue' : STAGE_CLS[r.status] ?? '', STAGE_MEANS[r.status]), r.status === 'BLOCKED' && r.wait ? el('div', { class: 'muted small' }, r.wait) : null));
     }); })()));
   const [cur, ...old] = d.runs;
   const tot = spanTotals(spansOf(cur));
@@ -1997,8 +2012,16 @@ function progressTab(d) {
     el('div', { class: 'muted small' }, `Run ${cur.id || ''} · ${cur.mode || 'start'} · started ${fmt(cur.started)} · times in ${S?.timeZone || 'local time'}`),
     el('div', { class: 'small' }, el('b', {}, `${spanDur(tot.elapsed)} elapsed`), ` = ${spanDur(tot.work)} in stages`,
       tot.you ? ` + ${spanDur(tot.you)} waiting for you` : '', tot.idle ? ` + ${spanDur(tot.idle)} not clocked` : ''),
-    el('div', { class: 'muted small' }, 'A gap is time between two stages. After a stage that stopped for a decision (BLOCKED) it is your wait; otherwise no stage was clocked: the session wrote notes or the audit, waited on an agent, or sat idle.'),
     table(cur),
+    el('div', { class: 'legend small' },
+      el('span', {}, pill('PASS', 'green'), ' the stage ran and its checks passed'),
+      el('span', {}, pill('DONE', 'green'), ' finished; it has no checks (e.g. the CI handoff)'),
+      el('span', {}, pill('BLOCKED', 'amber'), ' stopped for your decision'),
+      el('span', {}, pill('NOT RUN', ''), ' skipped: nothing to do in this run'),
+      el('span', {}, pill('FAIL', 'red'), ' a check failed'),
+      el('span', {}, pill('gap', ''), ' time between two stages: your wait after BLOCKED, otherwise work no stage clocked'),
+      el('span', {}, pill('→ Pending QA', 'blue'), ' Jira row: the status the ticket moved to'),
+      el('span', {}, pill('posted', 'green'), ' / ', pill('updated', ''), ' Jira row: a comment was added or edited')),
     old.length ? el('details', { class: 'fold' }, el('summary', {}, icon('chevron'), `${old.length} earlier run${old.length > 1 ? 's' : ''}`),
       ...old.flatMap(r => [el('div', { class: 'muted small' }, `Run ${r.id || ''} · ${r.mode || 'start'} · ${fmt(r.started)}`), table(r)])) : null,
   ];
