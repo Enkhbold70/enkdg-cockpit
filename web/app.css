@@ -584,3 +584,16 @@ details.sgroup > summary::-webkit-details-marker { display: none; }
 /* A hosted run's question on its ticket card. */
 .next.answer { border-color: rgba(245, 158, 11, .55); background: rgba(245, 158, 11, .06); }
 .next.answer .composer { margin-top: 6px; }
+/* PR review screen. */
+.difffile { border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; }
+.difffile > summary { cursor: pointer; padding: 6px 10px; font-size: 12.5px; }
+.add-n { color: var(--green); } .del-n { color: var(--red); }
+pre.diff { margin: 0; padding: 6px 0; font-size: 12px; line-height: 1.45; overflow-x: auto; border-top: 1px solid var(--line); }
+pre.diff .dl { display: block; padding: 0 10px; white-space: pre; }
+pre.diff .dl.add { background: rgba(34, 197, 94, .12); }
+pre.diff .dl.del { background: rgba(239, 68, 68, .12); }
+pre.diff .dl.hunk { color: var(--brand); background: rgba(99, 102, 241, .08); }
+.talk { border-bottom: 1px solid var(--line); padding: 8px 2px; display: grid; gap: 4px; }
+.talk .head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.talk-body { white-space: pre-wrap; font-size: 13px; overflow-wrap: anywhere; }
+#drawer-status .actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 6px; }

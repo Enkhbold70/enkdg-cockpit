@@ -11,6 +11,7 @@ import { readSettings } from './settings.ts';
 import { ticketDetail } from './detail.ts';
 import { vmHostInfo, vmOperations } from './vmdetail.ts';
 import { repoDetail } from './repodetail.ts';
+import { prDetail } from './prdetail.ts';
 import { drainReviews, endClosedTickets, folders, readPending, reviewLock, runCommand } from './commands.ts';
 import { hostedRelay, readRelayHost, relayStep } from './relayhost.ts';
 import { LabRunner } from './labruns.ts';
@@ -214,6 +215,10 @@ const server = http.createServer(async (req, res) => {
     const repoMatch = /^\/api\/repos\/([\w.-]{1,60})$/.exec(url.pathname);
     if (repoMatch) {
       try { return json(res, 200, await repoDetail(cfg, repoMatch[1])); } catch (e: any) { return json(res, 404, { error: e.message }); }
+    }
+    if (url.pathname === '/api/pr') {
+      const known = (pr: string) => [...((state.prs as any)?.items?.mine ?? []).map((x: any) => x.PR), ...(state.requests?.items ?? []).map((x: any) => x.pr)].includes(pr);
+      try { return json(res, 200, await prDetail(cfg, url.searchParams.get('url') ?? '', known)); } catch (e: any) { return json(res, 400, { error: e.message }); }
     }
     const vmMatch = /^\/api\/vms\/([\w.-]{1,40})$/.exec(url.pathname);
     if (vmMatch) {

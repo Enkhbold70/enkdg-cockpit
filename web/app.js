@@ -256,7 +256,7 @@ function renderNeeds(d) {
   if (!rows.length) return fill('needs', el('li', { class: 'ok' }, el('span', { class: 'ic' }, icon('check')), 'Nothing needs you right now.'));
   fill('needs', rows.map(n => el('li', { class: n.level },
     el('span', { class: 'ic' }, icon(AREA_ICON[n.area] || 'alert')),
-    el('div', { class: 't' }, n.count ? pill(String(n.count), 'amber', `${n.count} items in this row`) : null, n.ticket ? el('b', {}, n.ticket) : null, el('span', {}, n.text)),
+    el('div', { class: 't' }, n.count ? pill(String(n.count), 'amber', `${n.count} items in this row`) : null, n.ticket ? ticketLink(n.ticket) : null, el('span', {}, n.text)),
     pill(n.area), n.session ? el('button', { type: 'button', class: 'primary sm', 'data-log': n.session, 'data-goto': 'sessions' }, 'Reply')
       : n.url ? el('a', { href: n.url }, n.url.startsWith('#') ? 'View' : 'Open') : null)));
 }
@@ -273,12 +273,13 @@ function renderLive(d) {
       el('span', { class: 'muted small' }, ago(a.started).replace(' ago', ''))));
   }
   for (const s of d.liveSessions.filter(s => s.status === 'working')) {
-    rows.push(el('a', { href: '#sessions', class: 'live-row', 'data-log': s.id, 'data-goto': 'sessions' }, dot('green pulse'),
+    // A ticket's session opens the ticket (its card carries the answer box); any other session opens its log.
+    rows.push(el('a', s.ticket ? { href: '#tickets', class: 'live-row', 'data-open-ticket': s.ticket } : { href: '#sessions', class: 'live-row', 'data-log': s.id, 'data-goto': 'sessions' }, dot('green pulse'),
       el('span', { class: 't' }, el('b', {}, s.title || s.kind), ' · working'), el('span', { class: 'muted small' }, ago(s.updatedAt))));
   }
   for (const e of (S.queue?.items || []).filter(e => e.package?.building || e.check?.building)) {
     const b = e.package?.building ? e.package : e.check;
-    rows.push(el('a', { href: '#ci', class: 'live-row' }, dot('blue pulse'),
+    rows.push(el('a', { href: '#ci', class: 'live-row', 'data-open-ticket': e.ticket }, dot('blue pulse'),
       el('span', { class: 't' }, el('b', {}, e.ticket), ` · Jenkins ${e.package?.building ? 'package' : 'check'} #${b.number ?? '?'} building`),
       el('span', { class: 'muted small' }, b.started ? ago(b.started).replace(' ago', '') : '')));
   }
@@ -868,7 +869,7 @@ function ciEntry(e) {
     const b = e.package || e.check;
     const cls = e.status === 'FAILED' || released ? 'red' : e.actionable ? 'amber' : e.status === 'DONE' ? 'green' : 'blue';
     return el('div', { class: 'ci' },
-      el('div', { class: 'top' }, el('b', {}, e.ticket), (e.prs || []).map(p => pill(p)),
+      el('div', { class: 'top' }, ticketLink(e.ticket), (e.prs || []).map(p => prLink(p)),
         b?.url ? el('a', { href: b.url }, `Build #${b.number ?? '?'}`) : null,
         e.installer?.version ? el('span', { class: 'muted small' }, e.installer.version.trim()) : null,
         pill(released ? 'RELEASED · resume the ticket' : e.actionable ? `${e.status} · waiting` : e.status, cls,
@@ -920,7 +921,7 @@ const meta = (...k) => el('div', { class: 'meta' }, k.flat().filter(x => x != nu
 const prTitle = (pr, url, title, branch) => {
   const t = ticketIn(title) || ticketIn(branch), text = String(title || '').replace(/^RPI-\d+\s*[-:]?\s*/i, '');
   return el('div', { class: 'title', title: title || '' }, url ? el('a', { href: url }, pr) : pr, ' ',
-    t ? chip(t, 'ticket') : null, ' ', text && text !== t ? text : el('span', { class: 'muted' }, branch ? `branch ${branch}` : '(no title)'));
+    t ? ((S.tickets?.items || []).some(x => x.ticket === t) ? el('a', { href: '#tickets', class: 'chip ticket', 'data-open-ticket': t, title: `Open ${t}` }, t) : chip(t, 'ticket')) : null, ' ', text && text !== t ? text : el('span', { class: 'muted' }, branch ? `branch ${branch}` : '(no title)'));
 };
 // Row chips shared by the review lists: base line, CI, conflict, size, author.
 const baseChip = b => b ? chip(b.replace(/^Release\//, 'R/'), 'base', `Base branch ${b}`) : null;
@@ -1080,7 +1081,8 @@ function renderToReview(tab) {
             : mine && !atHead ? chip(`my ${vLabel} · older commit`, 'amber') : null,
           el('span', { class: `muted small${age >= 14 ? ' old' : ''}`, title: `${opened(r.createdAt)}\nUpdated ${fmt(r.updatedAt)}` }, `${age} d old · active ${ago(r.updatedAt)}`)),
         busy ? progress(busy) : null),
-      el('div', { class: 'side-col' }, mine && atHead ? pill(vLabel, vCls) : null, side));
+      el('div', { class: 'side-col' }, mine && atHead ? pill(vLabel, vCls) : null,
+        el('button', { type: 'button', class: 'ghost sm', 'data-open-pr': r.url, title: 'Files, diff, reviews and my review runs, here' }, 'Diff'), side));
   };
   const all = sec.items.filter(r => prMatch(r.pr, r.title, r.author, r.authorName, r.base, r.branch));
   const items = all.filter(involved);
@@ -1163,7 +1165,9 @@ function renderMine() {
         meta(baseChip(p.Base),
           p.CI ? chip(`CI ${p.CI}`, p.CI === 'green' ? 'green' : p.CI === 'red' ? 'red' : 'blue') : null,
           p.Approvals ? chip(`approved: ${String(p.Approvals).split(/[,;]\s*/).map(who).join(', ')}`, 'green', p.Approvals) : null,
-          p.IdleDays != null ? el('span', { class: `muted small${p.IdleDays >= 7 ? ' old' : ''}` }, `idle ${p.IdleDays} d`) : null)));
+          p.IdleDays != null ? el('span', { class: `muted small${p.IdleDays >= 7 ? ' old' : ''}` }, `idle ${p.IdleDays} d`) : null)),
+      p.Url ? el('div', { class: 'side-col' }, el('button', { type: 'button', class: 'ghost sm', 'data-open-pr': p.Url, 'data-pr-tab': groupOf(p) === 'YOU' ? 'talk' : 'files',
+        title: 'What reviewers wrote, the files and the diff, here' }, groupOf(p) === 'YOU' ? 'Read reviews' : 'Diff')) : null);
   };
   for (const g of Object.keys(GROUP)) {
     const rows = list.filter(p => groupOf(p) === g);
@@ -1291,6 +1295,7 @@ function sessionRow(s) {
     return el('div', { class: `session ${s.status}` },
       el('div', { class: 'head' }, el('b', {}, s.title), pill(label, cls), staleSession(s) ? pill(`waiting ${ago(s.updatedAt).replace(' ago', '')}`, 'amber', 'No reply for more than a day') : null,
         s.ticket ? el('a', { href: '#tickets', 'data-open-ticket': s.ticket, class: 'small' }, s.ticket) : null,
+        /:([\w.-]+#\d+)$/.test(s.subject || '') ? el('button', { type: 'button', class: 'ghost sm', 'data-open-pr': prUrl(/:([\w.-]+#\d+)$/.exec(s.subject)[1]) || '', disabled: prUrl(/:([\w.-]+#\d+)$/.exec(s.subject)[1]) ? null : '' }, 'PR review screen') : null,
         el('span', { class: 'muted small' }, [s.model?.replace(/^claude-/, ''), s.effort, s.costUsd ? `$${s.costUsd.toFixed(2)}` : '',
           `started ${ago(s.createdAt)}`, s.live && `last activity ${ago(s.updatedAt)}`].filter(Boolean).join(' · '))),
       s.live ? progress(s) : el('div', { class: 'small' }, s.message || ''),
@@ -1910,7 +1915,8 @@ const mins = (a, b) => { const m = Math.max(0, Math.round((new Date(b || Date.no
 async function loadDrawer() {
   if (!drawer.key) return;
   try {
-    const r = await fetch(`/api/${{ vm: 'vms', repo: 'repos' }[drawer.kind] || 'tickets'}/${encodeURIComponent(drawer.key)}${drawer.fresh ? '?fresh=1' : ''}`, { cache: 'no-store' });
+    const r = await fetch(drawer.kind === 'pr' ? `/api/pr?url=${encodeURIComponent(drawer.key)}`
+      : `/api/${{ vm: 'vms', repo: 'repos' }[drawer.kind] || 'tickets'}/${encodeURIComponent(drawer.key)}${drawer.fresh ? '?fresh=1' : ''}`, { cache: 'no-store' });
     drawer.fresh = false;
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || r.statusText);
@@ -1937,10 +1943,11 @@ function renderDrawer() {
   if (!drawer.key) return;
   if (drawer.kind === 'vm') return renderVmDrawer();
   if (drawer.kind === 'repo') return renderRepoDrawer();
+  if (drawer.kind === 'pr') return renderPrDrawer();
   const d = drawer.data, t = (S.tickets?.items || []).find(x => x.ticket === drawer.key), a = agentOf(drawer.key);
   fill('drawer-title', el('span', { class: 'key' }, drawer.key), t?.line ? pill(t.line.replace(/^Release\//, 'R/'), 'brand') : null,
     a ? pill('running', 'green') : pill(t?.status || '…'));
-  fill('drawer-status', t ? runLine(t) : null, drawer.error ? el('div', { class: 'err' }, drawer.error) : null);
+  fill('drawer-status', t ? runLine(t) : null, ticketLinks(drawer.key), drawer.error ? el('div', { class: 'err' }, drawer.error) : null);
   const run = d?.runs?.[0];
   const tabs = [['progress', 'Progress', run ? `${run.rows.filter(r => r.status !== 'OPEN').length}/${run.rows.length}` : ''],
     ['activity', 'Activity', d?.activity?.items?.length || ''], ['audit', 'Audit', ''], ['ci', 'CI', d?.ci?.status || '']];
@@ -1975,9 +1982,103 @@ function renderDrawerHead() {
   }
   if (!drawer.key || drawer.kind !== 'ticket') return;
   const t = (S.tickets?.items || []).find(x => x.ticket === drawer.key);
-  fill('drawer-status', t ? runLine(t) : null, drawer.error ? el('div', { class: 'err' }, drawer.error) : null);
+  fill('drawer-status', t ? runLine(t) : null, ticketLinks(drawer.key), drawer.error ? el('div', { class: 'err' }, drawer.error) : null);
+}
+// Everything else the cockpit knows about a ticket, one click away: its PRs (review screen), CI entry, sessions.
+function ticketLinks(key) {
+  const open = openPrsOf(key), merged = mergedOf(key), q = (S.queue?.items || []).find(e => e.ticket === key);
+  const sessions = (S.sessions || []).filter(s => s.ticket === key).slice(0, 3);
+  const kids = [
+    ...open.map(p => p.Url ? el('button', { type: 'button', class: 'chip', 'data-open-pr': p.Url, title: p.Needed || p.Next || '' }, `${p.PR} · open`) : chip(p.PR)),
+    ...merged.map(m => el('a', { href: m.url, class: 'chip green', 'data-external': '1' }, `${m.pr} · merged`)),
+    q ? el('a', { href: '#ci', class: 'chip blue' }, `CI ${q.status}${q.package?.number ? ` #${q.package.number}` : ''}`) : null,
+    ...sessions.map(s => el('button', { type: 'button', class: 'chip', 'data-log': s.id, 'data-goto': 'sessions' }, `${s.title} · ${(STATUS[s.status] || [s.status])[0]}`)),
+  ].filter(Boolean);
+  return kids.length ? el('div', { class: 'meta xlinks' }, el('span', { class: 'muted small' }, 'Linked:'), kids) : null;
 }
 
+// ---------------------------------------------------------------- PR review screen (read-only; actions are the usual review commands)
+function openPr(url) {
+  Object.assign(drawer, { key: url, kind: 'pr', data: null, error: null });
+  if (!['files', 'talk', 'about', 'mine'].includes(drawer.tab)) drawer.tab = 'files';
+  $('drawer').hidden = false; document.body.classList.add('drawer-open');
+  fill('drawer-title', el('span', { class: 'key' }, 'Loading PR…')); fill('drawer-status'); fill('drawer-tabs');
+  $('drawer-body').replaceChildren(...[skeleton(4)].flat());
+  clearInterval(drawer.timer); drawer.timer = null;   // a diff is heavy: reloaded by its Reload button only
+  loadDrawer();
+}
+const REVIEW_CLS = { APPROVED: 'green', CHANGES_REQUESTED: 'red', COMMENTED: '', DISMISSED: '' };
+function diffView(f) {
+  const cls = l => l.startsWith('@@') ? 'hunk' : l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : '';
+  return el('pre', { class: 'diff' }, f.lines.map(l => el('span', { class: `dl ${cls(l)}` }, l || ' ')),
+    f.truncated ? el('span', { class: 'dl muted' }, '… cut here; open the PR on GitHub for the rest.') : null);
+}
+function renderPrDrawer() {
+  const d = drawer.data, req = (S.requests?.items || []).find(r => r.url === drawer.key), mine = (S.prs?.items?.mine || []).find(p => p.Url === drawer.key);
+  const pr = d?.pr || req?.pr || mine?.PR || '';
+  fill('drawer-title', el('span', { class: 'key' }, pr || 'PR'), d?.base ? el('span', { class: 'branch' }, d.base) : null,
+    d ? pill(d.draft ? 'draft' : d.state.toLowerCase(), d.state === 'OPEN' ? 'blue' : 'green') : null,
+    d?.decision ? pill(d.decision.toLowerCase().replace('_', ' '), d.decision === 'APPROVED' ? 'green' : d.decision === 'CHANGES_REQUESTED' ? 'red' : 'amber') : null);
+  const btn = (cls, attrs, label) => el('button', { type: 'button', class: `${cls} sm`, ...attrs }, label);
+  const busyRun = req && reviewing(req.pr), queued = req && (S.reviews?.items?.approvals || []).find(x => x.pr === req.pr);
+  const actions = [
+    el('a', { href: drawer.key, class: 'small', 'data-external': '1' }, 'Open on GitHub'),
+    btn('ghost', { 'data-pr-reload': '1' }, 'Reload'),
+    req && !req.enough && !busyRun ? btn('primary', { 'data-cmd': 'review.run', 'data-pr': req.pr,
+      'data-confirm': `Review ${req.pr} now with /review-queue? It posts Request changes or Comment on GitHub by itself; an approval is only queued for your OK.` }, 'Review now') : null,
+    req && myReview(req.pr) && !busyRun ? btn('ghost', { 'data-cmd': 'review.followup', 'data-pr': req.pr,
+      'data-confirm': `Follow up on ${req.pr}? It rereads your review and everything after it, then queues an approval for your OK or posts a short Comment-only reply.` }, 'Follow up') : null,
+    queued ? approveButton(req.pr) : null,
+    busyRun ? pill(`Reviewing · ${ago(busyRun.createdAt).replace(' ago', '')}`, 'blue') : null,
+  ];
+  fill('drawer-status', el('div', { class: 'run' }, el('span', { class: 'muted small' },
+      d ? `${d.title} · ${d.author} · ${d.branch} → ${d.base} · +${d.additions} −${d.deletions} in ${d.changedFiles} files · head ${String(d.head).slice(0, 8)}` : req?.title || mine?.Title || '')),
+    el('div', { class: 'actions' }, actions), drawer.error ? el('div', { class: 'err' }, drawer.error) : null);
+  const runs = (S.sessions || []).filter(s => s.subject && pr && s.subject.endsWith(`:${pr}`));
+  const tabs = [['files', 'Files', d ? d.files.length : ''], ['talk', 'Reviews & comments', d ? d.reviews.length + d.comments.length : ''],
+    ['about', 'Description', ''], ['mine', 'My review runs', runs.length || '']];
+  fill('drawer-tabs', tabs.map(([id, label, n]) => el('button', { type: 'button', role: 'tab', class: `tab${drawer.tab === id ? ' on' : ''}`, 'data-drawer-tab': id },
+    label, n !== '' ? el('span', { class: 'n' }, String(n)) : null)));
+  if (drawer.tab === 'mine') {
+    fill('drawer-body', runs.length ? runs.map(s => el('div', { class: 'session' },
+      el('div', { class: 'head' }, el('b', {}, s.title), pill((STATUS[s.status] || [s.status])[0], (STATUS[s.status] || [])[1] || ''), el('span', { class: 'muted small' }, `started ${ago(s.createdAt)}`)),
+      el('div', { class: 'small' }, s.message || ''), logBox(s.id))) : empty('No review run for this PR here yet.'));
+    for (const s of runs) loadLog(s.id);
+    return;
+  }
+  if (!d) return;
+  if (drawer.tab === 'files') fill('drawer-body',
+    d.diffError ? el('div', { class: 'err' }, `Diff not readable: ${d.diffError}`) : null,
+    d.diffCut ? el('div', { class: 'muted small' }, 'The diff is very large; only its first part is shown.') : null,
+    d.files.map(f => {
+      const df = d.diff.find(x => x.file === f.path);
+      return el('details', { class: 'difffile', open: d.files.length <= 6 ? '' : null },
+        el('summary', {}, el('span', { class: 'mono' }, f.path), ' ', el('span', { class: 'add-n' }, `+${f.additions}`), ' ', el('span', { class: 'del-n' }, `−${f.deletions}`)),
+        df ? diffView(df) : el('div', { class: 'muted small' }, 'No text diff (binary or too large).'));
+    }));
+  else if (drawer.tab === 'talk') {
+    const items = [...d.reviews.map(r => ({ ...r, review: true })), ...d.comments].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    fill('drawer-body', items.length ? items.map(x => el('div', { class: 'talk' },
+      el('div', { class: 'head' }, el('b', {}, x.author || '?'), x.review ? pill(x.state.toLowerCase().replace('_', ' '), REVIEW_CLS[x.state] ?? '') : pill('comment'),
+        el('span', { class: 'muted small' }, fmt(x.at)), x.commit ? el('span', { class: 'muted small mono' }, `on ${x.commit.slice(0, 8)}${x.commit === d.head ? ' (head)' : ''}`) : null),
+      x.body ? el('div', { class: 'talk-body' }, x.body) : null)) : empty('No reviews or comments yet.'));
+  } else fill('drawer-body', el('div', { class: 'talk-body' }, d.body || 'No description.'));
+}
+// Cross-links: a click on any known PR's GitHub link opens its review screen here (Ctrl/Shift-click or "Open on GitHub" still go to GitHub).
+const knownPrUrl = href => /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(href || '')
+  && ((S.requests?.items || []).some(r => r.url === href) || (S.prs?.items?.mine || []).some(p => p.Url === href));
+document.addEventListener('click', e => {
+  const a = e.target.closest('a[href^="https://github.com/"]');
+  if (!a || a.dataset.external || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+  const href = a.getAttribute('href').replace(/[#?].*$/, '');
+  if (!knownPrUrl(href)) return;
+  e.preventDefault(); e.stopPropagation(); openPr(href);
+}, true);
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-open-pr]');
+  if (b) { e.preventDefault(); e.stopPropagation(); if (b.dataset.prTab) drawer.tab = b.dataset.prTab; return openPr(b.dataset.openPr); }
+  if (e.target.closest('[data-pr-reload]')) { drawer.data = null; renderDrawer(); loadDrawer(); }
+}, true);
 // ---------------------------------------------------------------- repository drawer (read-only)
 function openRepo(name) {
   Object.assign(drawer, { key: name, kind: 'repo', data: null, error: null });
