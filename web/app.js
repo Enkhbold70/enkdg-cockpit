@@ -1612,6 +1612,67 @@ $('session-form').addEventListener('submit', async e => {
   } catch (err) { toast(err.message, true); }
 });
 
+// ---------------------------------------------------------------- Phase 6: skills and rules editor
+// Edit → Check (diff and problems) → Save (confirmed; the server backs the old file up and keeps BOM and line endings).
+const EDITABLE_GROUPS = ['skills', 'agents', 'rules', 'docs'];
+const editor = { file: null, hash: null, checked: null };
+function editorDialog() {
+  let d = $('edit-dialog');
+  if (d) return d;
+  d = el('dialog', { id: 'edit-dialog', class: 'modal wide' },
+    el('div', { class: 'edit-head' }, el('b', { id: 'edit-title' }), el('span', { id: 'edit-meta', class: 'muted small' })),
+    el('textarea', { id: 'edit-text', spellcheck: 'false' }),
+    el('div', { id: 'edit-result' }),
+    el('div', { class: 'actions' },
+      el('button', { type: 'button', class: 'primary', id: 'edit-check' }, 'Check'),
+      el('button', { type: 'button', class: 'ghost', id: 'edit-save', disabled: '' }, 'Save'),
+      el('button', { type: 'button', class: 'ghost', id: 'edit-reload' }, 'Reload from disk'),
+      el('button', { type: 'button', class: 'ghost', id: 'edit-close' }, 'Close')));
+  document.body.append(d);
+  $('edit-text').addEventListener('input', () => { editor.checked = null; $('edit-save').disabled = true; });
+  $('edit-close').addEventListener('click', () => {
+    if (editor.checked !== 'saved' && $('edit-text').value !== editor.orig && !window.confirm('Close without saving your changes?')) return;
+    d.close();
+  });
+  $('edit-reload').addEventListener('click', () => loadEditor(editor.file));
+  $('edit-check').addEventListener('click', async e => {
+    try {
+      const r = await busy(e.currentTarget, () => command('edit.check', { file: editor.file, text: $('edit-text').value, hash: editor.hash }, false));
+      editor.checked = r.ok ? 'ok' : null; $('edit-save').disabled = !r.ok; $('edit-save').className = r.ok ? 'primary' : 'ghost';
+      fill('edit-result',
+        r.problems.length ? el('div', { class: 'err' }, r.problems.join(' ')) : el('div', { class: 'ok-line' }, `Checks pass: +${r.added} −${r.removed} lines. Save writes it (${r.eol}${r.bom ? ', BOM' : ''} kept) and backs the old file up.`),
+        r.notes.length ? el('div', { class: 'muted small' }, r.notes.join(' ')) : null,
+        el('pre', { class: 'diff' }, r.diff.map(x => el('span', { class: `dl ${x.op === '+' ? 'add' : x.op === '-' ? 'del' : ''}` }, `${x.op} ${x.text}`))));
+    } catch (err) { toast(err.message, true); }
+  });
+  $('edit-save').addEventListener('click', async e => {
+    if (editor.checked !== 'ok') return;
+    if (!window.confirm(`Save ${editor.file}?\n\nThe old version is copied to the cockpit's data\\backups folder first.`)) return;
+    try {
+      const r = await busy(e.currentTarget, () => command('edit.save', { file: editor.file, text: $('edit-text').value, hash: editor.hash }, true));
+      toast(`Saved (+${r.added} −${r.removed}). Backup: ${r.backup}`);
+      editor.checked = 'saved';
+      await loadEditor(editor.file, true);
+    } catch (err) { toast(err.message, true); }
+  });
+  return d;
+}
+async function loadEditor(file, keepResult) {
+  const r = await fetch(`/api/edit?file=${encodeURIComponent(file)}`, { cache: 'no-store' }), j = await r.json();
+  if (!r.ok) return toast(j.error || 'Cannot open the file.', true);
+  Object.assign(editor, { file: j.path, hash: j.hash, orig: j.text, checked: keepResult ? editor.checked : null });
+  $('edit-title').textContent = j.path;
+  $('edit-meta').textContent = ` · ${j.eol}${j.bom ? ' · BOM' : ''} · ${j.size} bytes`;
+  $('edit-text').value = j.text; $('edit-save').disabled = true; $('edit-save').className = 'ghost';
+  if (!keepResult) fill('edit-result', el('div', { class: 'muted small' }, 'Edit, then Check to see the diff and the checks; Save becomes available when they pass.'));
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-edit-file]');
+  if (!b) return;
+  editorDialog().showModal();
+  await loadEditor(b.dataset.editFile);
+  $('edit-text').focus();
+});
 // Phone push URL: asked in a prompt (the settings list redraws too often for a text field).
 document.addEventListener('click', async e => {
   if (!e.target.closest('[data-push=set]')) return;
@@ -2447,7 +2508,9 @@ function renderSettings() {
         el('div', { class: 'main-col' }, el('div', { class: 'title' }, hl(e.name), e.model ? chip(e.model, 'blue') : null),
           e.description ? el('div', { class: 'sub clamp' }, hl(e.description)) : null,
           el('div', { class: 'muted small mono ellipsis' }, hl(e.path))),
-        el('div', { class: 'side-col' }, copyBtn(e.path))))) : empty(g.items.length ? 'No match.' : 'Nothing here.')]) };
+        el('div', { class: 'side-col' }, EDITABLE_GROUPS.includes(g.id) && /\.md$/i.test(e.path)
+          ? el('button', { type: 'button', class: 'ghost sm', 'data-edit-file': e.path, title: 'Edit here: diff, check, then save (the old file is backed up)' }, 'Edit') : null,
+          copyBtn(e.path))))) : empty(g.items.length ? 'No match.' : 'Nothing here.')]) };
   });
   // Phone push (SPEC §13): the topic URL never comes back to the page, only its host.
   const ps = S.push || {};

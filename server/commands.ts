@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { type Config, ROOT, readJson } from './core.ts';
 import { checkPushUrl, Pusher, readPush, savePush } from './push.ts';
+import { checkEdit, saveEdit } from './editor.ts';
 import { readRelay, readStop, readVms, type ReviewRequest } from './readers.ts';
 import { LAB_ACTIONS, labCommand, lineFolder, type LabAction, type LabParams, type LabRunner } from './labruns.ts';
 import type { SessionHost, SessionKind } from './sessions.ts';
@@ -361,7 +362,9 @@ export const COMMANDS: Record<string, Command> = {
   },
   'session.stop': { confirm: true, run(ctx, p) { ctx.host.stop(str(p, 'id')); } },
   // Phone push: save or clear the topic URL (kept in data\push.json, outside git), or send one test message.
-  'push.set': {
+  // Phase 6: skills, agents, rules and docs. Check returns the diff and problems; Save needs your confirmation.
+  'edit.check': { confirm: false, run(ctx, p) { return checkEdit(ctx.cfg, str(p, 'file', undefined, 400), String(p.text ?? ''), str(p, 'hash', /^[a-f0-9]{16}$/)); } },
+  'edit.save': { confirm: true, run(ctx, p) { return saveEdit(ctx.cfg, ctx.dataDir, str(p, 'file', undefined, 400), String(p.text ?? ''), str(p, 'hash', /^[a-f0-9]{16}$/)); } },  'push.set': {
     confirm: false,
     run(ctx, p) {
       const url = typeof p.url === 'string' ? p.url.trim() : '';
@@ -562,7 +565,9 @@ export async function runCommand(ctx: Ctx, id: string, params: Params, confirmed
     fs.appendFileSync(path.join(ctx.dataDir, 'actions.jsonl'), JSON.stringify({ at, id, params: redact(params), ok, detail }) + '\n');
   try {
     const r = await c.run(ctx, params);
-    record(true, r ?? null);
+    // A large result (an edit's diff) is logged by size only.
+    const s = JSON.stringify(r ?? null);
+    record(true, s.length > 4000 ? `${s.length} chars` : r ?? null);
     return r ?? { ok: true };
   } catch (e: any) {
     record(false, e.message);

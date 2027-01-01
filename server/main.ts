@@ -12,6 +12,7 @@ import { ticketDetail } from './detail.ts';
 import { vmHostInfo, vmOperations } from './vmdetail.ts';
 import { repoDetail } from './repodetail.ts';
 import { prDetail } from './prdetail.ts';
+import { readEditable } from './editor.ts';
 import { drainReviews, endClosedTickets, folders, readPending, reviewLock, runCommand } from './commands.ts';
 import { hostedRelay, readRelayHost, relayStep } from './relayhost.ts';
 import { LabRunner } from './labruns.ts';
@@ -192,7 +193,7 @@ const server = http.createServer(async (req, res) => {
       if (req.headers['x-enkdg-token'] !== TOKEN) return json(res, 403, { error: 'bad token' });
       if (!/^application\/json/.test(req.headers['content-type'] ?? '')) return json(res, 415, { error: 'JSON only' });
       let body = '';
-      for await (const c of req) { body += c; if (body.length > 64_000) return json(res, 413, { error: 'too large' }); }
+      for await (const c of req) { body += c; if (body.length > 900_000) return json(res, 413, { error: 'too large' }); }   // an edited skill file can be large
       let b: any;
       try { b = JSON.parse(body); } catch { return json(res, 400, { error: 'bad JSON' }); }
       try {
@@ -215,6 +216,9 @@ const server = http.createServer(async (req, res) => {
     const repoMatch = /^\/api\/repos\/([\w.-]{1,60})$/.exec(url.pathname);
     if (repoMatch) {
       try { return json(res, 200, await repoDetail(cfg, repoMatch[1])); } catch (e: any) { return json(res, 404, { error: e.message }); }
+    }
+    if (url.pathname === '/api/edit') {
+      try { return json(res, 200, readEditable(cfg, url.searchParams.get('file') ?? '')); } catch (e: any) { return json(res, 400, { error: e.message }); }
     }
     if (url.pathname === '/api/pr') {
       const known = (pr: string) => [...((state.prs as any)?.items?.mine ?? []).map((x: any) => x.PR), ...(state.requests?.items ?? []).map((x: any) => x.pr)].includes(pr);

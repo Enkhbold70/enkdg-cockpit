@@ -597,3 +597,9 @@ pre.diff .dl.hunk { color: var(--brand); background: rgba(99, 102, 241, .08); }
 .talk .head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .talk-body { white-space: pre-wrap; font-size: 13px; overflow-wrap: anywhere; }
 #drawer-status .actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+/* Skills and rules editor. */
+#edit-dialog { width: min(1100px, calc(100vw - 32px)); max-height: calc(100vh - 32px); }
+#edit-dialog .edit-head { margin-bottom: 8px; overflow-wrap: anywhere; }
+#edit-text { width: 100%; min-height: 46vh; font: 12.5px/1.5 ui-monospace, Consolas, monospace; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); resize: vertical; box-sizing: border-box; }
+#edit-result { margin: 8px 0; max-height: 30vh; overflow: auto; }
+#edit-result .ok-line { color: var(--green); font-size: 13px; margin-bottom: 6px; }

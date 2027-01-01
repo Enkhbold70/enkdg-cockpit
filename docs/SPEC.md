@@ -292,6 +292,12 @@ Pull requests view: tabs To review (open requests with developer approvals; Revi
 | 5 | Free dev sessions, code review screen | My daily chat moves into the portal |
 | 6 | Skills and rules editor with check and commit | A rule change goes diff → check → commit |
 
+Status (2027-01-01): phases 1-4 done; ticket runs can be hosted here (questions answered on the card).
+Phase 3 phone push via an ntfy topic (data\push.json). Phase 5: PR review screen (diff, reviews, my runs).
+Phase 6: Markdown under .claude\skills, agents, rules, docs, commands and C:\dev\CLAUDE.md is edited with
+diff → check → save; `.claude` has no git, so "commit" is a backup under data\backups plus data\edits.jsonl.
+Settings, hooks, config, tools and state are never editable here.
+
 ## 13. Notifications
 
 Desktop toast and phone push for: question waiting, red build, stuck session, dead relay heartbeat, STOP set.
