@@ -16,6 +16,8 @@ export interface Session {
   status: SessionStatus; message: string; createdAt: string; updatedAt: string;
   /** What the last reply asks for, so the page offers only answers that fit (askKind). */
   ask?: AskKind;
+  /** The options that reply ends with, one button each, and its last lines (the question itself). */
+  options?: { key: string; label: string }[]; question?: string;
   pending: PendingPermission | null; costUsd: number; turns: number; env: Record<string, string>;
   /** End the process after the first finished turn (a one-off job such as one PR review). */
   oneShot?: boolean; subject?: string; permissionMode?: string;
@@ -56,7 +58,7 @@ export class SessionHost extends EventEmitter {
       // Re-read what a waiting session asks from its last finished turn, so a rule change applies to it too.
       if (s.status === 'waiting') {
         const last = this.readLog(s.id, 200).filter(l => l.kind === 'result').pop();
-        if (last) s.ask = askKind(last.text.replace(/^Turn finished: /, ''));
+        if (last) Object.assign(s, replyAsk(last.text.replace(/^Turn finished: /, '')));
       }
     }
     this.save();
@@ -87,7 +89,7 @@ export class SessionHost extends EventEmitter {
     const p = this.live.get(id) ?? this.spawn(s);
     this.log(s, 'user', text);
     p.stdin!.write(JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n');
-    this.set(s, { status: 'working', message: 'Working', ask: undefined });
+    this.set(s, { status: 'working', message: 'Working', ask: undefined, options: undefined, question: undefined });
   }
 
   /** The user's answer to a permission prompt; the host never answers one by itself. */
@@ -202,7 +204,7 @@ export class SessionHost extends EventEmitter {
         s.costUsd += Number(e.total_cost_usd ?? 0); s.turns += Number(e.num_turns ?? 0);
         const text = typeof e.result === 'string' ? e.result : '';
         this.log(s, 'result', `${e.is_error ? 'Turn ended with an error' : 'Turn finished'}${text ? `: ${text.slice(0, 4000)}` : ''}`);
-        this.set(s, { status: 'waiting', message: text ? firstLine(text) : (e.is_error ? 'Ended with an error' : 'Waiting for you'), ask: askKind(text) });
+        this.set(s, { status: 'waiting', message: text ? firstLine(text) : (e.is_error ? 'Ended with an error' : 'Waiting for you'), ...replyAsk(text) });
         this.emit('attention', s, 'waiting');
         if (s.oneShot) this.live.get(s.id)?.stdin?.end(); // the process exits; the close handler marks it done
         break;
@@ -247,6 +249,27 @@ export function askKind(text: string): AskKind {
   const lastLines = tail.split('\n').filter(l => l.trim()).slice(-3).join('\n');
   if (/\?[*_`)\s]*$/m.test(lastLines) || /\b(reply|answer|say) ["'*]?yes\b/i.test(tail)) return 'yesno';
   return 'open';
+}
+/** What a finished reply asks: its kind, the options it ends with and its last lines. */
+export function replyAsk(text: string) {
+  const ask = askKind(text), options = askOptions(text, ask);
+  const question = ask === 'open' ? undefined : text.trim().split(/\n\s*\n/).slice(-2).join('\n\n').slice(-900);
+  return { ask, options: options.length ? options : undefined, question };
+}
+/** The numbered or lettered options a reply ends with ("1. Draft it", "B) Skip"), so each gets its own button.
+ *  Only the last list counts, only when the reply asks something, and only 2-6 items. */
+export function askOptions(text: string, kind: AskKind = askKind(text)): { key: string; label: string }[] {
+  if (kind === 'open') return [];
+  const lines = text.trim().slice(-2500).split('\n');
+  let block: { key: string; label: string }[] = [], cur: { key: string; label: string }[] = [];
+  for (const l of lines) {
+    const m = /^\s*(?:[-*]\s*)?\**\(?(\d{1,2}|[A-F])[.)]\**\s+(.{2,})$/.exec(l);
+    if (m) cur.push({ key: m[1], label: m[2].replace(/\*\*/g, '').replace(/\s+/g, ' ').trim().slice(0, 160) });
+    else if (l.trim() && cur.length) { block = cur; cur = []; }
+  }
+  if (cur.length) block = cur;
+  const seq = block.every((o, i) => i === 0 || o.key !== block[i - 1].key);
+  return block.length >= 2 && block.length <= 6 && seq ? block : [];
 }
 const firstLine = (t: string) => t.trim().split('\n')[0].slice(0, 200);
 function toolBrief(name: string, i: any): string {

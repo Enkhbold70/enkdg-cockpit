@@ -115,6 +115,21 @@ test('ticket.launch runs Start-Ticket -Launch with the prompt; refused under STO
   assert.equal(scripts.length, 1);
 });
 
+test('ticket.launch hosted starts the same prompt as a cockpit session with PRISM_TICKET; no terminal opens', async () => {
+  const { c, started, scripts } = ctx();
+  const r: any = await runCommand(c, 'ticket.launch', { ticket: 'RPI-9', line: '2.5.6', repos: ['server'], hosted: true }, true);
+  assert.equal(r.session, 'S1');
+  assert.equal(started[0].prompt, '/ticket-work RPI-9 2.5.6 server');
+  assert.equal(started[0].kind, 'ticket');
+  assert.deepEqual(started[0].env, { PRISM_TICKET: 'RPI-9' });
+  await runCommand(c, 'ticket.launch', { ticket: 'RPI-8', resume: true, hosted: true }, true);
+  assert.equal(started[1].kind, 'ticket-resume');
+  assert.equal(scripts.length, 0);
+  // A live hosted run blocks a terminal launch of the same ticket.
+  c.host.sessions.push({ ticket: 'RPI-9', kind: 'ticket' }); c.host.isLive = () => true;
+  await assert.rejects(runCommand(c, 'ticket.launch', { ticket: 'RPI-9', resume: true }, true), /already runs here/);
+});
+
 test('ticket.launch refuses a ticket whose own session is running', async () => {
   const { c, scripts } = ctx();
   c.agents = () => ({ 'RPI-9': { pid: 42 } });

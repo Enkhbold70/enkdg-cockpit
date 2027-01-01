@@ -69,9 +69,13 @@
               <label><input type="checkbox" name="dry"> Dry run (local validation only)</label>
               <label title="Keeps the run open 40-100 min for the Jenkins package build, billed the whole time. Leave it off: the CI queue and /ci-relay finish the ticket after the PR."><input type="checkbox" name="waitCi"> Wait for CI here (--wait-ci, slow and costly; usually leave off)</label>
             </fieldset>
-            <div class="preview"><span class="muted small">Runs in a new terminal window, as Start-Ticket.ps1 -Launch -NewWindow does:</span>
+            <fieldset class="checks"><legend>Where it runs</legend>
+              <label title="Its questions and permission prompts show on the ticket card and under Sessions, answered with buttons."><input type="radio" name="where" value="here" checked> Here in the cockpit (answer from the ticket card)</label>
+              <label><input type="radio" name="where" value="terminal"> Terminal window (as Start-Ticket.ps1 -Launch -NewWindow)</label>
+            </fieldset>
+            <div class="preview"><span class="muted small" id="ticket-where">Runs here under Sessions:</span>
               <code id="ticket-preview"></code></div>
-            <div class="actions"><button class="primary" type="submit">Open terminal window</button>
+            <div class="actions"><button class="primary" type="submit" id="ticket-submit">Start here</button>
               <button class="ghost" type="button" id="ticket-cancel">Cancel</button></div>
           </form>
           </dialog>

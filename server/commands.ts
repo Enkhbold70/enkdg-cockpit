@@ -107,6 +107,9 @@ const model = (ctx: Ctx, kind: string) => ctx.cfg.models[kind] ?? ctx.cfg.models
 const launched = new Map<string, number>();
 
 /** The /ticket-work prompt exactly as a terminal would type it. */
+/** A live /ticket-work session this cockpit hosts for the ticket (a close session does not count). */
+const hostedTicket = (ctx: Ctx, ticket: string) =>
+  ctx.host.sessions.find(s => s.ticket === ticket && /^ticket(-dry|-resume)?$/.test(s.kind) && ctx.host.isLive(s));
 export function ticketPrompt(p: Params): { ticket: string; prompt: string } {
   const ticket = ticketKey(p);
   if (p.resume === true) return { ticket, prompt: `/ticket-work ${ticket} --resume` };
@@ -130,6 +133,16 @@ export const COMMANDS: Record<string, Command> = {
       const { ticket, prompt } = ticketPrompt(p);
       const running = ctx.agents?.()[ticket];
       if (running) throw new Error(`${ticket} is already running (PID ${running.pid}); a second session would be a second owner.`);
+      if (hostedTicket(ctx, ticket)) throw new Error(`${ticket} already runs here under Sessions; a second session would be a second owner.`);
+      // Hosted: the same prompt in a cockpit session with the launcher's clean environment and PRISM_TICKET, so its
+      // questions and permission prompts arrive here as buttons instead of in a terminal window.
+      if (p.hosted === true) {
+        const kind = / --dry\b/.test(prompt) ? 'ticket-dry' : p.resume === true ? 'ticket-resume' : 'ticket';
+        const m = model(ctx, kind);
+        const s = ctx.host.start({ kind, title: `${ticket}${kind === 'ticket-dry' ? ' dry' : kind === 'ticket-resume' ? ' resume' : ''}`, ticket,
+          cwd: ctx.cfg.devRoot, model: m.model, effort: m.effort, prompt, env: { PRISM_TICKET: ticket } });
+        return { ticket, prompt, session: s.id, hosted: true };
+      }
       // A double click must not open two owners for one ticket.
       const last = launched.get(ticket);
       if (last && Date.now() - last < 120_000) throw new Error(`${ticket} was opened ${Math.round((Date.now() - last) / 1000)} s ago; check its terminal tab.`);
@@ -154,6 +167,8 @@ export const COMMANDS: Record<string, Command> = {
       if (running && !running.idle) throw new Error(`${ticket} is still running (PID ${running.pid}); close it only after its session ends.`);
       const here = ctx.host.sessions.find(s => s.kind === 'ticket-close' && s.ticket === ticket && ctx.host.isLive(s));
       if (here) throw new Error(`${ticket} is already closing here; answer it under Sessions.`);
+      const own = hostedTicket(ctx, ticket);
+      if (own && own.status !== 'waiting') throw new Error(`${ticket} is still running here under Sessions; close it only after its turn ends.`);
       const q = readJsonFile(path.join(ctx.cfg.stateDir, 'ci-queue.json'));
       const entry = [q ?? []].flat().find((e: any) => e?.ticket === ticket);
       // CI DONE, or a ticket that never reached CI and has sat idle for a day (an abandoned run).
@@ -169,6 +184,8 @@ export const COMMANDS: Record<string, Command> = {
       // Hosted, not a terminal: the takeover question is answered in the cockpit, by you, and the
       // session is ended once the manifest says done (endClosedTickets).
       const prompt = `/tickets finish ${ticket}`;
+      // Its own hosted session sits idle at a finished turn (like an idle window): end that process first.
+      if (own) ctx.host.stop(own.id, 'Ended so /tickets finish can close the ticket');
       const m = model(ctx, 'close');
       const s = ctx.host.start({ kind: 'ticket-close', title: `close ${ticket}`, ticket, cwd: ctx.cfg.devRoot, model: m.model, effort: m.effort, prompt });
       return { ticket, prompt, session: s.id };
@@ -343,6 +360,23 @@ export const COMMANDS: Record<string, Command> = {
   },
   'session.stop': { confirm: true, run(ctx, p) { ctx.host.stop(str(p, 'id')); } },
   'session.remove': { confirm: false, run(ctx, p) { ctx.host.remove(str(p, 'id')); } },
+  // Tidy the list: drop every finished session (stopped or failed), and with stale=true also stop and drop the ones
+  // that have waited for a reply more than a day. Live sessions and the hosted relay are never touched.
+  'session.clear': {
+    confirm: true,
+    run(ctx, p) {
+      const stale = p.stale === true, day = Date.now() - 86_400_000;
+      let n = 0;
+      for (const s of [...ctx.host.sessions]) {
+        if (s.kind === 'relay' || ctx.host.isLive(s) && !(stale && s.status === 'waiting' && Date.parse(s.updatedAt) < day)) continue;
+        const old = ['stopped', 'failed'].includes(s.status) || (stale && ['waiting', 'permission'].includes(s.status) && Date.parse(s.updatedAt) < day);
+        if (!old) continue;
+        if (ctx.host.isLive(s)) ctx.host.stop(s.id, 'Cleared: waited more than a day');
+        ctx.host.remove(s.id); n++;
+      }
+      return { message: `Cleared ${n} session(s).` };
+    },
+  },
   // Pause one ticket run: /ticket-work checks state\tickets\<KEY>.pause before each stage and stops cleanly
   // (stages.md). Unpause only removes the file; Resume then continues the run.
   'ticket.pause': {

@@ -569,3 +569,18 @@ table.stages tr.jira td { background: color-mix(in srgb, var(--blue) 6%, transpa
 .next.steps.waits ul + ul { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
 .next.steps.waits li:first-child { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; }
 .next.steps.waits li:first-child > button { margin-top: 0; flex: none; }
+
+/* Sessions grouped: waiting for me, running, finished (folded). */
+.sgroup { display: grid; gap: 8px; margin-bottom: 14px; }
+.sgroup-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.sgroup-head button { margin-left: auto; }
+details.sgroup > summary { cursor: pointer; list-style: none; }
+details.sgroup > summary::-webkit-details-marker { display: none; }
+.reply-box { display: grid; gap: 8px; padding: 10px 12px; border-radius: 10px; background: rgba(245, 158, 11, .07); border: 1px solid rgba(245, 158, 11, .35); }
+.reply-box .q-text { white-space: pre-wrap; font-size: 13px; max-height: 180px; overflow: auto; }
+.reply-box .opts { display: flex; flex-wrap: wrap; gap: 6px; }
+.reply-box .opt-btn { text-align: left; max-width: 100%; white-space: normal; }
+.reply-box .quick { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+/* A hosted run's question on its ticket card. */
+.next.answer { border-color: rgba(245, 158, 11, .55); background: rgba(245, 158, 11, .06); }
+.next.answer .composer { margin-top: 6px; }

@@ -306,6 +306,8 @@ const closingOf = key => {
 // The idle terminal tab of a ticket session, closed from here (its prompt is idle, so no step is cut off).
 const closeWinBtn = (key, a) => el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'ticket.closeWindow', 'data-ticket': key,
   'data-confirm': `Close ${key}'s terminal window (PID ${a.pid})?\n\nIts Claude session has sat idle at its prompt since ${fmt(a.idleSince)}; nothing is running. The window closes; the ticket, its worktree, branch, PR, Jira and CI queue entry stay as they are, and Resume opens a new window later.` }, 'Close window');
+// A /ticket-work run hosted here (not a close): its questions are answered on the card.
+const hostedOf = key => (S.sessions || []).find(s => s.ticket === key && /^ticket(-dry|-resume)?$/.test(s.kind) && s.live);
 const relayRunning = () => !!S.relayHost?.enabled || !!S.relay?.alive || !!S.agents?.relay || justOpened('ci-relay');
 function runLine(t) {
   const a = agentOf(t.ticket), st = t.stage, closing = closingOf(t.ticket);
@@ -317,6 +319,14 @@ function runLine(t) {
   }
   if (closing) return el('div', { class: 'run on' }, el('span', { class: 'dot amber pulse' }),
     el('span', {}, el('b', {}, 'Closing'), ` · /tickets finish in its own window · PID ${closing.pid} · opened ${ago(closing.started)}`));
+  const h = hostedOf(t.ticket);
+  if (h) {
+    const ask = ['waiting', 'permission'].includes(h.status);
+    return el('div', { class: 'run on' }, el('span', { class: `dot ${ask ? 'amber' : 'green pulse'}` }),
+      el('span', {}, el('b', {}, h.status === 'permission' ? 'Running here · needs your permission' : ask ? 'Running here · waiting for your answer' : h.kind === 'ticket-dry' ? 'Dry run here' : 'Running here'),
+        ` · ${ask ? '' : `${stage || h.message || 'starting'} · `}${h.steps ? `${h.steps} steps · ` : ''}started ${ago(h.createdAt)}`),
+      el('button', { type: 'button', class: 'ghost sm', 'data-log': h.id, 'data-goto': 'sessions' }, 'Session log'));
+  }
   if (a?.idle) return el('div', { class: 'run' }, el('span', { class: 'dot' }),
     el('span', {}, el('b', {}, 'Window open · idle'), ` · nothing running since ${ago(a.idleSince)} · PID ${a.pid}`), closeWinBtn(t.ticket, a));
   // A real run typed into a window opened with --dry: the ticket file shows a run newer than the window.
@@ -358,7 +368,7 @@ function mergedBuild(merged) {
     : states.every(s => s === 'SUCCESS') ? ['ok', 'Line builds passed'] : ['now', 'Waiting for the line builds'];
 }
 function ticketCard(t, queue) {
-  const q = queue.get(t.ticket), running = (!!agentOf(t.ticket) && !agentOf(t.ticket).idle) || !!closingOf(t.ticket);
+  const h = hostedOf(t.ticket), q = queue.get(t.ticket), running = (!!agentOf(t.ticket) && !agentOf(t.ticket).idle) || !!closingOf(t.ticket) || (!!h && h.status !== 'waiting');
   const idle = t.status === 'active' && (t.idleHours ?? 0) >= 24;
   const accent = t.status !== 'active' ? 'brand2' : idle ? 'amber' : 'brand';
   const qcls = q ? (['FAILED', 'RELEASED'].includes(q.status) ? 'red' : q.actionable ? 'amber' : ['READY', 'DONE'].includes(q.status) ? 'green' : 'blue') : '';
@@ -372,8 +382,10 @@ function ticketCard(t, queue) {
       t.vm ? pill(`VM ${t.vm}`, 'amber') : null, q ? pill(`CI ${q.status}`, qcls) : null),
     // One ticket per row: where the run is on the left, what happens next on the right.
     (() => {
-      const next = nextStep(t, q, running), waits = t.status === 'active' ? waitBlock(t) : null;
-      return el('div', { class: 'tc-body' + (next || waits ? '' : ' solo') },
+      const answer = h && ['waiting', 'permission'].includes(h.status) ? hostedAnswer(h) : null;
+      const next = answer || nextStep(t, q, running || !!h), waits = t.status === 'active' ? waitBlock(t) : null;
+      const rounds = t.status === 'active' ? roundBlock(t, q) : null;
+      return el('div', { class: 'tc-body' + (next || waits || rounds ? '' : ' solo') },
         el('div', { class: 'tc-main' },
           t.error ? el('div', { class: 'err' }, t.error) : null,
           t.status === 'active' || running ? runLine(t) : null,
@@ -381,7 +393,7 @@ function ticketCard(t, queue) {
           timeline(t),
           t.audit?.last?.length ? el('div', { class: 'last', title: t.audit.last.join('\n') }, t.audit.last.at(-1)) : null,
           t.status === 'active' ? lineBuilds(t.ticket) : null),
-        next || waits ? el('div', { class: 'tc-side' }, waits, next) : null);
+        next || waits || rounds ? el('div', { class: 'tc-side' }, rounds, waits, next) : null);
     })(),
     el('div', { class: 'foot' },
       el('span', {}, [`Updated ${ago(t.lastActivity || t.audit?.updated || t.updated)}`, t.idleHours != null && `idle ${t.idleHours} h`].filter(Boolean).join(' · ')),
@@ -604,8 +616,8 @@ function doneSteps(t, q) {
   else if (j.status === 'Failed QA') steps.push(step('me', el('div', {}, el('b', {}, `QA failed${round > 2 ? ` again (${j.failedQa} times)` : ''}. `),
       j.comment ? `${j.comment.author}, ${fmt(j.comment.at)}: “${j.comment.text}”` : 'Read the QA comment in Jira.'),
     el('div', { class: 'muted small' }, `Round ${round} reads that comment, takes Repair (Failed QA → In Development) and fixes it on the same branch and PR, then CI and QA run again.`),
-    el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'ticket.launch', 'data-ticket': t.ticket, 'data-resume': '1',
-      'data-confirm': `Start round ${round} of ${t.ticket}?\n\nOpens a new terminal window running:\n\n/ticket-work ${t.ticket} --resume\n\nWith Jira in Failed QA it reads the latest QA comment, moves the ticket to In Development by Repair, fixes the defect on the same branch and PR, re-runs every check and hands CI back to the queue.` }, `Start round ${round}`)));
+    el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'ticket.launch', 'data-ticket': t.ticket, 'data-resume': '1', 'data-hosted': '1',
+      'data-confirm': `Start round ${round} of ${t.ticket}?\n\nRuns here, under Sessions (questions come to this card):\n\n/ticket-work ${t.ticket} --resume\n\nWith Jira in Failed QA it reads the latest QA comment, moves the ticket to In Development by Repair, fixes the defect on the same branch and PR, re-runs every check and hands CI back to the queue.` }, `Start round ${round}`)));
   else if (j.category === 'done') steps.push(step('ok', `QA passed: Jira is ${j.status}.`));
   else steps.push(step('wait', `Jira: ${j.status}. QA tests ${inst}; nothing for you to do until it passes or fails.`));
   // Finish run only marks the cockpit run done (Stop-Ticket); it is the last step, after merge and QA.
@@ -618,6 +630,37 @@ function doneSteps(t, q) {
       disabled: blocked && (jiraReady() || !prsKnown() || open.length > 0) ? '' : null, title: why ? `Not yet: ${why}` : null,
       'data-confirm': `Finish ${t.ticket}?${why ? `\n\nNote: ${why}.` : ''}\n\nRuns /tickets finish ${t.ticket} here, under Sessions (no terminal window). Its finished session still owns the ticket, so it asks for your yes to take it over; you answer in its reply box. Then it runs Stop-Ticket: the ticket is marked done and its VM lease released. Worktrees, branches, the PR and Jira are not touched.` }, 'Finish run')));
   return el('div', { class: 'next steps' }, el('b', {}, 'Next steps'), el('ul', {}, steps));
+}
+// A ticket QA failed before and that is being fixed: the round as a chain, so "failed" and "fixed" never look alike.
+// Shown once the ticket has left Failed QA (while it sits in Failed QA, Next steps offers Start round).
+function roundBlock(t, q) {
+  const j = jiraOf(t.ticket);
+  if (!j?.failedQa || j.status === 'Failed QA' || j.category === 'done') return null;
+  const failed = Date.parse(j.lastFailedQa || '') || 0, after = iso => (Date.parse(iso || '') || 0) > failed;
+  const step = (state, ...kids) => el('li', { class: state }, ...kids);
+  const run = t.stage?.runStarted, pushed = q?.pushedAt, pkg = q?.package;
+  const rows = [
+    step('ok', el('b', {}, `Round ${j.failedQa}: QA failed`), j.lastFailedQa ? ` ${fmt(j.lastFailedQa)}` : ''),
+    after(run) ? step('ok', `Fix run ${fmt(run)}${t.stage?.name ? ` (last stage ${t.stage.name})` : ''}`) : step('me', 'No fix run since the failure: press Resume.'),
+    after(pushed) ? step('ok', `Fix pushed ${fmt(pushed)}${q.prs?.length ? ` to ${q.prs.join(', ')}` : ''}`) : step(after(run) ? 'wait' : 'todo', 'Fix not pushed yet'),
+    after(pushed) && pkg ? step(pkg.result === 'SUCCESS' ? 'ok' : pkg.result && pkg.result !== 'SUCCESS' ? 'me' : 'wait',
+      pkg.url ? el('a', { href: pkg.url }, `Build #${pkg.number ?? '?'}`) : `Build #${pkg.number ?? '?'}`, pkg.result ? ` ${pkg.result.toLowerCase()}` : ' running')
+      : step('todo', 'New build with the fix'),
+    step(/QA/i.test(j.status || '') ? 'wait' : 'todo', /QA/i.test(j.status || '') ? `QA retests the fix (Jira ${j.status})` : `QA retest after the build (Jira now ${j.status || '?'})`),
+  ];
+  return el('div', { class: 'next steps round' }, el('b', {}, `Round ${j.failedQa + 1}: fixing what QA found`), el('ul', {}, rows));
+}
+// The question of a hosted run, answered on the card: permission buttons, a question's options, or its reply box.
+function hostedAnswer(h) {
+  const p = h.pending;
+  const body = p?.tool === 'AskUserQuestion' ? questionBox(h, p)
+    : p ? el('div', { class: 'perm' }, el('div', {}, 'Asks to use ', el('b', {}, p.tool)),
+      el('pre', {}, JSON.stringify(p.input, null, 2).slice(0, 1500)),
+      el('div', { class: 'actions' },
+        el('button', { type: 'button', class: 'primary sm', 'data-cmd': 'session.permission', 'data-id': h.id, 'data-req': p.requestId, 'data-allow': '1' }, 'Allow'),
+        el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'session.permission', 'data-id': h.id, 'data-req': p.requestId, 'data-allow': '0' }, 'Deny')))
+    : [replyBox(h) || el('div', { class: 'small' }, h.message), composer(h)];
+  return el('div', { class: 'next steps answer' }, el('b', {}, p ? 'Needs your permission' : 'Waiting for your answer'), body);
 }
 // My open PRs for the ticket whose next move is mine (pr-status: WaitingOn "me").
 const prsWaitingOnMe = key => (S.prs?.items?.mine || []).filter(p => p.Ticket === key && p.WaitingOn === 'me');
@@ -634,6 +677,12 @@ function cardActions(t, q, running) {
   if (closing?.hosted) return log('Answer', 'primary');
   if (closing) return pill('closing', 'amber', 'A /tickets finish window is open for this ticket.');
   const btn = (cls, attrs, label) => el('button', { type: 'button', class: `${cls} sm`, ...attrs }, label);
+  // Hosted here: stop it from the card (it keeps its notes and audit; Resume carries on later).
+  const h = hostedOf(t.ticket);
+  if (h) return [t.paused ? pill('pausing', 'amber') : null, h.status === 'working' && !t.paused ? btn('ghost', { 'data-cmd': 'ticket.pause', 'data-ticket': t.ticket,
+      'data-confirm': `Pause ${t.ticket}? It finishes the step in hand, records PAUSED and stops.` }, 'Pause') : null,
+    btn('ghost danger', { 'data-cmd': 'session.stop', 'data-id': h.id,
+      'data-confirm': `Stop ${t.ticket}'s session now?\n\nThe process ends at once, even mid-step. Its notes, audit, worktree and leases stay; Resume carries on. Prefer Pause while it is working.` }, 'Stop')];
   const unpause = btn(running ? 'ghost' : 'primary', { 'data-cmd': 'ticket.unpause', 'data-ticket': t.ticket,
     title: 'Remove the pause file' + (running ? ': the run carries on at its next stage' : '; then press Resume') }, 'Unpause');
   if (running && t.paused) return [pill('pausing', 'amber', `Paused ${ago(t.paused)}: it stops after the step in hand.`), unpause];
@@ -642,8 +691,8 @@ function cardActions(t, q, running) {
       'data-confirm': `Pause ${t.ticket}?\n\nWrites state\\tickets\\${t.ticket}.pause. /ticket-work checks it before each stage: it finishes the step in hand, records PAUSED in the audit and stops. Leases and the worktree stay. Unpause, then Resume to carry on.` }, 'Pause')];
   if (t.status !== 'active') return null;
   if (t.paused) return [pill('paused', 'amber', `Paused ${ago(t.paused)}. Resume would stop again at once.`), unpause];
-  const resume = btn('ghost', { 'data-cmd': 'ticket.launch', 'data-ticket': t.ticket, 'data-resume': '1', title: 'Continue /ticket-work from where it stopped',
-    'data-confirm': `Open a new terminal window running:\n\n/ticket-work ${t.ticket} --resume\n\nIt loads the ticket's notes and audit and continues from the first stage not yet proven, exactly as Start-Ticket.ps1 -Launch does.` }, 'Resume');
+  const resume = btn('ghost', { 'data-cmd': 'ticket.launch', 'data-ticket': t.ticket, 'data-resume': '1', 'data-hosted': '1', title: 'Continue /ticket-work here, under Sessions; its questions come to this card',
+    'data-confirm': `Resume ${t.ticket} here, under Sessions:\n\n/ticket-work ${t.ticket} --resume\n\nIt loads the ticket's notes and audit and continues from the first stage not yet proven. Its questions and permission prompts come to this card as buttons. (For a terminal window use Run… and pick Terminal.)` }, 'Resume');
   // A reviewer waits on an answer: closing now would drop the session that should reply.
   if (prsWaitingOnMe(t.ticket).length) { resume.className = 'primary sm'; return [resume]; }
   // The DONE card carries its own buttons in Next steps (Start round, Finish run).
@@ -725,8 +774,13 @@ function renderTickets(d) {
   const queue = new Map((S.queue?.items || []).map(e => [e.ticket, e]));
   $('tickets-count').textContent = `${d.active.length} active · ${sec.items.length} total`;
   const loose = looseAgents();
-  fillStable('tickets-active', errLine(sec), d.active.length || loose.length
-    ? [loose.map(looseCard), d.active.map(t => ticketCard(t, queue))] : empty('No ticket has moved in the last 24 hours.'));
+  // Typing an answer on a card: hold the redraw so the caret and text stay (the update lands on blur).
+  const a = document.activeElement;
+  if (!(a && /^(TEXTAREA|INPUT)$/.test(a.tagName) && a.closest('#tickets-active'))) {
+    fillStable('tickets-active', errLine(sec), d.active.length || loose.length
+      ? [loose.map(looseCard), d.active.map(t => ticketCard(t, queue))] : empty('No ticket has moved in the last 24 hours.'));
+    for (const x of document.querySelectorAll('#tickets-active textarea[data-draft]')) x.value = drafts.get(x.dataset.draft) || '';
+  }
   $('tickets-idle-wrap').hidden = !d.idle.length;
   fill('tickets-idle-sum', icon('chevron'), `${plural(d.idle.length, 'idle or closed ticket')}`);
   fillStable('tickets-idle', d.idle.map(t => ticketCard(t, queue)));
@@ -1204,11 +1258,39 @@ function renderSessions(d) {
   const caret = focused ? document.activeElement.selectionEnd : 0;
   // A session that asks you something shows its log, so the question is on screen without a click.
   for (const s of list) if (s.status === 'permission' || (s.status === 'waiting' && !s.oneShot && Date.now() - Date.parse(s.updatedAt) < 86400_000)) openLogs.add(s.id);
-  fill('sessions-list', list.slice(0, 30).map(s => {
+  // Three groups: what waits for me first, then what runs, then the finished ones folded.
+  const needs = list.filter(s => s.status === 'permission' || (s.status === 'waiting' && !s.oneShot));
+  const running = list.filter(s => s.status === 'working');
+  const done = list.filter(s => !needs.includes(s) && !running.includes(s));
+  const stale = needs.filter(staleSession);
+  const group = (title, items, extra, foldId) => {
+    if (!items.length) return null;
+    const head = el('div', { class: 'sgroup-head' }, el('b', {}, title), pill(String(items.length)), extra);
+    const rows = items.slice(0, 30).map(sessionRow);
+    return foldId ? el('details', { class: 'sgroup', 'data-fold': foldId, open: openFolds.has(foldId) ? '' : null }, el('summary', {}, head), rows)
+      : el('div', { class: 'sgroup' }, head, rows);
+  };
+  fill('sessions-list',
+    group('Waiting for you', needs, stale.length ? el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'session.clear', 'data-stale': '1',
+      'data-confirm': `Stop and remove ${stale.length} session(s) that have waited for a reply more than a day?\n\n${stale.map(s => `· ${s.title}`).join('\n')}\n\nAlso removes finished sessions. Their logs stay in data\\sessions.` }, `Clear ${stale.length} stale`) : null),
+    group('Running', running),
+    group('Finished', done, el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'session.clear',
+      'data-confirm': `Remove ${done.length} finished session(s) from the list? Their logs stay in data\\sessions.` }, 'Clear finished'), 'sessions-done'));
+  for (const t of document.querySelectorAll('#sessions-list textarea[data-draft]')) {
+    t.value = drafts.get(t.dataset.draft) || '';
+    if (t.dataset.draft === focused) { t.focus(); t.setSelectionRange(caret, caret); }
+  }
+  for (const id of openLogs) loadLog(id);
+}
+// Waited more than a day for a reply: probably forgotten; the Waiting group offers to clear these.
+const staleSession = s => ['waiting', 'permission'].includes(s.status) && Date.now() - Date.parse(s.updatedAt) > 86400_000;
+function sessionRow(s) {
+  {
     const [label, cls] = STATUS[s.status] || [s.status, ''];
     const p = s.pending;
     return el('div', { class: `session ${s.status}` },
-      el('div', { class: 'head' }, el('b', {}, s.title), pill(label, cls),
+      el('div', { class: 'head' }, el('b', {}, s.title), pill(label, cls), staleSession(s) ? pill(`waiting ${ago(s.updatedAt).replace(' ago', '')}`, 'amber', 'No reply for more than a day') : null,
+        s.ticket ? el('a', { href: '#tickets', 'data-open-ticket': s.ticket, class: 'small' }, s.ticket) : null,
         el('span', { class: 'muted small' }, [s.model?.replace(/^claude-/, ''), s.effort, s.costUsd ? `$${s.costUsd.toFixed(2)}` : '',
           `started ${ago(s.createdAt)}`, s.live && `last activity ${ago(s.updatedAt)}`].filter(Boolean).join(' · '))),
       s.live ? progress(s) : el('div', { class: 'small' }, s.message || ''),
@@ -1228,13 +1310,26 @@ function renderSessions(d) {
         el('button', { type: 'button', class: 'ghost sm', 'data-log': s.id }, openLogs.has(s.id) ? 'Hide log' : 'Show log'),
         openLogs.has(s.id) ? el('button', { type: 'button', class: 'ghost sm', 'data-copy-log': s.id, title: 'Copy the last reply of this session' }, 'Copy last reply') : null),
       openLogs.has(s.id) ? logBox(s.id) : null,
+      replyBox(s),
       composer(s));
-  }));
-  for (const t of document.querySelectorAll('#sessions-list textarea[data-draft]')) {
-    t.value = drafts.get(t.dataset.draft) || '';
-    if (t.dataset.draft === focused) { t.focus(); t.setSelectionRange(caret, caret); }
   }
-  for (const id of openLogs) loadLog(id);
+}
+// Ready answers for a session waiting on me: its question, one button per option it offered, and common replies.
+// Each button sends at once (plus anything typed in the box); the wording on the button is exactly what is sent.
+const QUICK_REPLIES = [
+  ['Go ahead', 'Go ahead.'],
+  ['Show me first', 'Show me the exact text or diff first; do not post, push or change anything yet.'],
+  ['Continue', 'Continue with the next step.'],
+  ['Summarize and stop', 'Stop here and summarize what is done, what is left and what you need from me.'],
+];
+function replyBox(s) {
+  if (s.status !== 'waiting' || s.oneShot) return null;
+  const send = (label, text, cls, tip) => el('button', { type: 'button', class: `${cls} sm`, 'data-cmd': 'session.send', 'data-id': s.id, 'data-text': text, title: tip || `Sends: ${text}` }, label);
+  return el('div', { class: 'reply-box' },
+    s.question ? el('div', { class: 'q-text' }, s.question) : null,
+    s.options?.length ? el('div', { class: 'opts' }, s.options.map(o =>
+      send(`${o.key}. ${o.label}`, `${o.key}. ${o.label}`, 'opt-btn ghost', `Answer with option ${o.key}: ${o.label}`))) : null,
+    el('div', { class: 'quick' }, el('span', { class: 'muted small' }, 'Quick reply:'), QUICK_REPLIES.map(([l, t]) => send(l, t, 'ghost'))));
 }
 
 // Log lines per session, kept so a redraw shows them at once instead of "Loading…" (that swap made the list blink).
@@ -1340,7 +1435,7 @@ document.addEventListener('click', e => {
   const tab = e.target.closest('[data-drawer-tab]');
   if (tab) { drawer.tab = tab.dataset.drawerTab; drawer.stick = true; $('drawer-body').scrollTop = 0; return renderDrawer(); }
   const card = e.target.closest('.card[data-ticket]');
-  if (card && !e.target.closest('button, a, input, select, summary')) openTicket(card.dataset.ticket);
+  if (card && !e.target.closest('button, a, input, select, textarea, summary, .answer')) openTicket(card.dataset.ticket);
   const vmCard = e.target.closest('.card[data-vm]');
   if (vmCard && !e.target.closest('button, a, input, select, summary')) openVm(vmCard.dataset.vm);
   const repoRow = e.target.closest('[data-repo]');
@@ -1382,7 +1477,7 @@ document.addEventListener('click', async e => {
   const params = ['review.run', 'review.followup', 'review.unqueue', 'review.approve'].includes(ds.cmd) ? { pr: ds.pr }
     : ds.cmd === 'session.permission' ? { id: ds.id, requestId: ds.req, allow: ds.allow === '1', answers: ds.answer ? choices.get(ds.req) : undefined }
     : ds.cmd === 'pr.fix' ? {}
-    : ds.cmd === 'ticket.launch' ? { ticket: ds.ticket, resume: ds.resume === '1' }
+    : ds.cmd === 'ticket.launch' ? { ticket: ds.ticket, resume: ds.resume === '1', hosted: ds.hosted === '1' }
     : ['ticket.close', 'ticket.complete', 'ticket.pause', 'ticket.unpause', 'ticket.closeWindow'].includes(ds.cmd) ? { ticket: ds.ticket }
     : ds.cmd === 'ticket.wait.remove' ? { ticket: ds.ticket, index: Number(ds.index) }
     : ds.cmd === 'project.delete' ? { id: ds.id }
@@ -1391,6 +1486,7 @@ document.addEventListener('click', async e => {
     : ds.cmd === 'relay.host' ? { on: ds.on === '1' }
     : ds.cmd === 'session.send' ? { id: ds.id, text: [ds.text, drafts.get(ds.id)?.trim()].filter(Boolean).join('. ') }
     : ds.cmd.startsWith('stop.') ? {}
+    : ds.cmd === 'session.clear' ? { stale: ds.stale === '1' }
     : { id: ds.id };
   if (ds.cmd === 'session.send' && !params.text.trim()) return toast('Write a message first.', true);
   if (pending.has(cmdKey(ds))) return;
@@ -1403,7 +1499,7 @@ document.addEventListener('click', async e => {
       : ds.cmd === 'session.permission' && ds.answer ? 'Answer sent.'
       : ds.cmd === 'review.unqueue' ? `${ds.pr} removed from the queue.`
       : ds.cmd === 'review.cancel' ? `Review cancelled. Review lock ${r?.lock || 'none'}.`
-      : ds.cmd === 'ticket.launch' ? `Terminal window opened: ${r.prompt}`
+      : ds.cmd === 'ticket.launch' ? (r.hosted ? `${ds.ticket} runs here: its questions come to its card.` : `Terminal window opened: ${r.prompt}`)
       : ds.cmd === 'ticket.close' ? `${ds.ticket} is finishing under Sessions: press Answer on its card when it asks.`
       : ds.cmd === 'ticket.complete' ? `${ds.ticket} is marked completed.`
       : ds.cmd === 'ticket.closeWindow' ? `${ds.ticket}: ${r.closed || 'window'} closed.`
@@ -1413,7 +1509,7 @@ document.addEventListener('click', async e => {
       : ds.cmd === 'relay.launch' ? 'Terminal window opened: /ci-relay'
       : ds.cmd === 'relay.host' ? (r.enabled ? `CI handoff hosted here${r.step?.ticked ? ': first tick started.' : r.step?.skip ? ` (idle: ${r.step.skip}).` : '.'}` : 'CI handoff hosting turned off.')
       : ds.cmd === 'relay.tick' ? 'CI handoff tick started under Sessions.'
-      : ds.cmd === 'session.send' ? 'Sent.' : 'Done.');
+      : ds.cmd === 'session.send' ? 'Sent.' : r?.message || 'Done.');
     if (ds.cmd === 'session.send') drafts.delete(ds.id);
     // Bridge the gap until the next process scan (15 s) sees the new window.
     if (ds.cmd === 'relay.launch') { openedWindows.set('ci-relay', Date.now()); render(); }
@@ -1454,11 +1550,14 @@ function ticketForm() {
   return {
     ticket: String(fd.get('ticket') || '').trim(), line: String(fd.get('line') || '').trim(), vm: String(fd.get('vm') || ''),
     repos: fd.getAll('repos').map(String), dry: fd.get('dry') === 'on', waitCi: fd.get('waitCi') === 'on',
+    hosted: fd.get('where') !== 'terminal',
   };
 }
 function previewTicket() {
   const p = ticketForm(), key = /^\d+$/.test(p.ticket) ? `RPI-${p.ticket}` : p.ticket.toUpperCase() || 'RPI-…';
   $('ticket-preview').textContent = ['/ticket-work', key, p.line, p.repos.join(','), p.vm, p.dry && '--dry', p.waitCi && '--wait-ci'].filter(Boolean).join(' ');
+  $('ticket-where').textContent = p.hosted ? 'Runs here under Sessions; its questions show on the ticket card:' : 'Runs in a new terminal window, as Start-Ticket.ps1 -Launch -NewWindow does:';
+  $('ticket-submit').textContent = p.hosted ? 'Start here' : 'Open terminal window';
 }
 // The header button opens and closes its form, and says which state it is in.
 function toggleForm(formId, buttonId, openLabel, focusName) {
@@ -1482,10 +1581,13 @@ $('ticket-form').addEventListener('submit', async e => {
   const f = e.currentTarget, submit = f.querySelector('[type=submit]');
   if (submit.disabled) return;
   previewTicket();
-  if (!window.confirm(`Open a new terminal window running:\n\n${$('ticket-preview').textContent}\n\nIt runs exactly as Start-Ticket.ps1 -Launch does.`)) return;
+  const form = ticketForm();
+  if (!window.confirm(form.hosted ? `Start here, under Sessions:\n\n${$('ticket-preview').textContent}\n\nSame prompt and clean environment as the terminal launcher; its questions and permission prompts come to the ticket card as buttons.`
+    : `Open a new terminal window running:\n\n${$('ticket-preview').textContent}\n\nIt runs exactly as Start-Ticket.ps1 -Launch does.`)) return;
   try {
-    const r = await busy(submit, () => command('ticket.launch', ticketForm(), true));
-    toast(`Terminal window opened: ${r.prompt}`);
+    const r = await busy(submit, () => command('ticket.launch', form, true));
+    if (r.session) openLogs.add(r.session);
+    toast(r.hosted ? `${r.ticket} started here: follow it on its card.` : `Terminal window opened: ${r.prompt}`);
     f.reset(); $('ticket-dialog').close();
   } catch (err) { toast(err.message, true); }
 });
