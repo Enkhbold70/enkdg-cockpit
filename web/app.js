@@ -1288,17 +1288,36 @@ function renderSessions(d) {
 }
 // Waited more than a day for a reply: probably forgotten; the Waiting group offers to clear these.
 const staleSession = s => ['waiting', 'permission'].includes(s.status) && Date.now() - Date.parse(s.updatedAt) > 86400_000;
+// What a session is for, in words: its kind and what it works on (the title alone, "pr-status fix", says too little).
+const SESSION_KIND = { ticket: ['Ticket run', 'brand'], 'ticket-dry': ['Dry run', 'brand'], 'ticket-resume': ['Ticket run', 'brand'], 'ticket-close': ['Closing a ticket', 'amber'],
+  'pr-fix': ['Fixing my PRs', 'blue'], review: ['PR review', 'blue'], relay: ['CI handoff', 'green'], free: ['Free session', ''] };
+function sessionPurpose(s) {
+  const pr = /:([\w.-]+#\d+)$/.exec(s.subject || '')?.[1], p = s.prompt || '';
+  switch (s.kind) {
+    case 'ticket': return `/ticket-work ${s.ticket}: works the ticket end to end (code, checks, commit, PR, CI handoff); asks you only for decisions.`;
+    case 'ticket-resume': return `/ticket-work ${s.ticket} --resume: continues the ticket from the first stage not yet proven.`;
+    case 'ticket-dry': return `/ticket-work ${s.ticket} --dry: local check only; nothing is pushed, posted or registered.`;
+    case 'ticket-close': return `/tickets finish ${s.ticket}: takes over the finished run and marks the ticket done (Stop-Ticket). Jira, PR and branch stay.`;
+    case 'pr-fix': return '/pr-status fix: goes through my PRs whose next move is mine (reviewer notes, red CI), one at a time; asks you before every commit, push or comment.';
+    case 'review': return /^approve:/.test(s.subject || '') ? `Posts the queued approval of ${pr} on GitHub (you said OK).`
+      : /follow-up/.test(p) ? `/review-queue follow-up ${pr}: rereads my review and what came after it, then queues an approval or posts a short comment.`
+      : `/review-queue ${pr}: reviews the PR; posts Request changes or Comment by itself, an approval waits for your OK.`;
+    case 'relay': return '/ci-relay tick: finishes the tickets handed to the CI queue (build note, development result, Pending QA).';
+    default: return p ? `Started with: ${p.length > 160 ? `${p.slice(0, 160)}…` : p}` : 'A free Claude session.';
+  }
+}
 function sessionRow(s) {
   {
     const [label, cls] = STATUS[s.status] || [s.status, ''];
-    const p = s.pending;
+    const p = s.pending, [kindLabel, kindCls] = SESSION_KIND[s.kind] || [s.kind, ''];
     return el('div', { class: `session ${s.status}` },
-      el('div', { class: 'head' }, el('b', {}, s.title), pill(label, cls), staleSession(s) ? pill(`waiting ${ago(s.updatedAt).replace(' ago', '')}`, 'amber', 'No reply for more than a day') : null,
-        s.ticket ? el('a', { href: '#tickets', 'data-open-ticket': s.ticket, class: 'small' }, s.ticket) : null,
+      el('div', { class: 'head' }, pill(kindLabel, kindCls), s.ticket ? null : el('b', {}, /:([\w.-]+#\d+)$/.exec(s.subject || '')?.[1] || s.title), pill(label, cls), staleSession(s) ? pill(`waiting ${ago(s.updatedAt).replace(' ago', '')}`, 'amber', 'No reply for more than a day') : null,
+        s.ticket ? el('a', { href: '#tickets', 'data-open-ticket': s.ticket, class: 'key', title: Open  }, s.ticket) : null,
         /:([\w.-]+#\d+)$/.test(s.subject || '') ? el('button', { type: 'button', class: 'ghost sm', 'data-open-pr': prUrl(/:([\w.-]+#\d+)$/.exec(s.subject)[1]) || '', disabled: prUrl(/:([\w.-]+#\d+)$/.exec(s.subject)[1]) ? null : '' }, 'PR review screen') : null,
         el('span', { class: 'muted small' }, [s.model?.replace(/^claude-/, ''), s.effort, s.costUsd ? `$${s.costUsd.toFixed(2)}` : '',
           `started ${ago(s.createdAt)}`, s.live && `last activity ${ago(s.updatedAt)}`].filter(Boolean).join(' · '))),
-      s.live ? progress(s) : el('div', { class: 'small' }, s.message || ''),
+      el('div', { class: 'purpose muted small' }, sessionPurpose(s)),
+      s.live ? progress(s) : el('div', { class: 'small' }, s.message ? `Last: ${s.message.replace(/[*_`#]+/g, '')}` : ''),
       p?.tool === 'AskUserQuestion' ? questionBox(s, p) : p ? el('div', { class: 'perm' },
         el('div', {}, 'Asks to use ', el('b', {}, p.tool)),
         el('pre', {}, JSON.stringify(p.input, null, 2).slice(0, 3000)),

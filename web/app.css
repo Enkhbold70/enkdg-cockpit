@@ -603,3 +603,4 @@ pre.diff .dl.hunk { color: var(--brand); background: rgba(99, 102, 241, .08); }
 #edit-text { width: 100%; min-height: 46vh; font: 12.5px/1.5 ui-monospace, Consolas, monospace; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); resize: vertical; box-sizing: border-box; }
 #edit-result { margin: 8px 0; max-height: 30vh; overflow: auto; }
 #edit-result .ok-line { color: var(--green); font-size: 13px; margin-bottom: 6px; }
+.session .purpose { line-height: 1.4; }

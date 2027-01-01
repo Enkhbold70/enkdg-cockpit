@@ -18,6 +18,8 @@ export interface Session {
   ask?: AskKind;
   /** The options that reply ends with, one button each, and its last lines (the question itself). */
   options?: { key: string; label: string }[]; question?: string;
+  /** What it was started with (the first message), so the list can say what the session is for. */
+  prompt?: string;
   pending: PendingPermission | null; costUsd: number; turns: number; env: Record<string, string>;
   /** End the process after the first finished turn (a one-off job such as one PR review). */
   oneShot?: boolean; subject?: string; permissionMode?: string;
@@ -52,6 +54,7 @@ export class SessionHost extends EventEmitter {
     this.sessions = fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, 'utf8')) : [];
     // A restart of the cockpit leaves no live processes: mark them stopped (resumable).
     for (const s of this.sessions) {
+      if (s.prompt == null) s.prompt = this.firstPrompt(s.id);
       if (s.status === 'working' || s.status === 'permission') {
         s.status = 'stopped'; s.pending = null; s.message = 'Stopped when the cockpit restarted. Send a message to resume.';
       }
@@ -77,6 +80,7 @@ export class SessionHost extends EventEmitter {
       kind: x.kind, title: x.title.replace(SAFE_NAME, '').slice(0, 80) || 'session', ticket: x.ticket, cwd: x.cwd,
       model: x.model, effort: x.effort, status: 'working', message: 'Starting', createdAt: iso(), updatedAt: iso(),
       pending: null, costUsd: 0, turns: 0, env: x.env ?? {}, oneShot: x.oneShot, subject: x.subject, permissionMode: x.permissionMode,
+      prompt: x.prompt.slice(0, 300),
     };
     this.sessions.unshift(s);
     this.send(s.id, x.prompt);
@@ -129,6 +133,15 @@ export class SessionHost extends EventEmitter {
 
   stopAll() { for (const id of [...this.live.keys()]) this.stop(id, 'Cockpit shut down'); }
 
+  /** The first message in a session's log (older sessions did not store their prompt). */
+  private firstPrompt(id: string): string {
+    try {
+      const f = path.join(this.logDir, `${id}.jsonl`);
+      const fd = fs.openSync(f, 'r'), buf = Buffer.alloc(4096), n = fs.readSync(fd, buf, 0, 4096, 0); fs.closeSync(fd);
+      const first = buf.toString('utf8', 0, n).split('\n').map(l => { try { return JSON.parse(l); } catch { return null; } }).find(l => l?.kind === 'user');
+      return String(first?.text ?? '').slice(0, 300);
+    } catch { return ''; }
+  }
   readLog(id: string, max = 500): LogLine[] {
     const f = path.join(this.logDir, `${this.get(id).id}.jsonl`);
     if (!fs.existsSync(f)) return [];
