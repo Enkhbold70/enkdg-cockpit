@@ -1487,6 +1487,7 @@ document.addEventListener('click', async e => {
     : ds.cmd === 'session.send' ? { id: ds.id, text: [ds.text, drafts.get(ds.id)?.trim()].filter(Boolean).join('. ') }
     : ds.cmd.startsWith('stop.') ? {}
     : ds.cmd === 'session.clear' ? { stale: ds.stale === '1' }
+    : ds.cmd === 'push.set' || ds.cmd === 'push.test' ? {}
     : { id: ds.id };
   if (ds.cmd === 'session.send' && !params.text.trim()) return toast('Write a message first.', true);
   if (pending.has(cmdKey(ds))) return;
@@ -1606,6 +1607,13 @@ $('session-form').addEventListener('submit', async e => {
   } catch (err) { toast(err.message, true); }
 });
 
+// Phone push URL: asked in a prompt (the settings list redraws too often for a text field).
+document.addEventListener('click', async e => {
+  if (!e.target.closest('[data-push=set]')) return;
+  const url = window.prompt('ntfy topic URL (https://ntfy.sh/<long random topic>). Anyone who knows the topic can read the pushes, so make it hard to guess.');
+  if (!url) return;
+  try { toast((await command('push.set', { url }, false)).message); } catch (err) { toast(err.message, true); }
+});
 // "Waits on…" from a card: a modal dialog filled with that ticket (Esc or Cancel closes it).
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-wait-for]');
@@ -2340,7 +2348,18 @@ function renderSettings() {
           el('div', { class: 'muted small mono ellipsis' }, hl(e.path))),
         el('div', { class: 'side-col' }, copyBtn(e.path))))) : empty(g.items.length ? 'No match.' : 'Nothing here.')]) };
   });
+  // Phone push (SPEC §13): the topic URL never comes back to the page, only its host.
+  const ps = S.push || {};
+  const push = el('div', { class: 'item set-item' }, dot(ps.enabled ? 'green' : ''),
+    el('div', { class: 'main-col' }, el('div', { class: 'title' }, 'Phone push'),
+      el('div', { class: 'sub' }, ps.enabled ? `On, via ${ps.host}. Sent for: a question or permission waiting, a red build, a session stuck 30 min. Only the ticket key or session title goes out.`
+        : 'Off. Install the ntfy app on your phone, subscribe to a long random topic, then paste its URL here (https://ntfy.sh/<topic>).')),
+    el('div', { class: 'side-col' },
+      el('button', { type: 'button', class: 'ghost sm', 'data-push': 'set' }, ps.enabled ? 'Change URL' : 'Set URL'),
+      ps.enabled ? el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'push.test' }, 'Send test') : null,
+      ps.enabled ? el('button', { type: 'button', class: 'ghost sm', 'data-cmd': 'push.set', 'data-confirm': 'Turn phone push off?' }, 'Turn off') : null));
   const sections = [
+    { id: 'push', label: 'Notifications', count: hit('phone push notifications ntfy') ? 1 : 0, node: () => fold('push', 'Notifications', null, push) },
     { id: 'paths', label: 'Paths', count: paths.length, node: () => fold('paths', 'Paths', paths.length, paths.length ? el('div', { class: 'set-grid' }, paths) : empty('No match.')) },
     { id: 'cockpit', label: 'Cockpit', count: cockpitRows.length, node: () => fold('cockpit', 'Cockpit', null, cockpitRows.length ? cockpit : empty('No match.')) },
     { id: 'models', label: 'Models', count: models.length, node: () => fold('models', 'Models', models.length, models.length ? models : empty('No match.')) },

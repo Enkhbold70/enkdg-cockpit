@@ -17,6 +17,7 @@ import { LabRunner } from './labruns.ts';
 import { readHealth } from './health.ts';
 import { readProjects } from './projects.ts';
 import { readWaits } from './waits.ts';
+import { Pusher, pushEvents, pushView } from './push.ts';
 
 const cfg = loadConfig();
 const DATA = path.join(ROOT, 'data');
@@ -62,6 +63,15 @@ host.on('change', () => publish());
 host.on('ended', (s: { kind?: string }) => { if (s.kind === 'review' || s.kind === 'pr-fix') void refreshAsync('requests'); });
 const labs = new LabRunner({ dataDir: DATA, devopsDir: path.join(cfg.toolsDir, 'devops'), baseEnv, cwd: cfg.devRoot });
 labs.on('change', () => publish());
+// Phone push: the first pass only records what is already true; later passes send what is new.
+const pusher = new Pusher(DATA);
+let pushPrimed = false;
+function pushTick() {
+  for (const [key, title, body] of pushEvents(state.sessions ?? [], state.queue?.items ?? [])) {
+    if (!pushPrimed) pusher.mark(key); else pusher.send(key, title, body).catch(e => console.error('push:', e.message));
+  }
+  pushPrimed = true;
+}
 const checkpoints = async (vm: string) => (await vmHostInfo(cfg, vm, true)).checkpoints.map(c => c.name);
 const PORT = Number(process.env.ENKDG_PORT ?? cfg.port);
 const HOSTS = [`127.0.0.1:${PORT}`, `localhost:${PORT}`];
@@ -92,6 +102,7 @@ function refreshFiles() {
   state.launches = recentLaunches();
   state.projects = readProjects(DATA);
   state.waits = readWaits(DATA);
+  state.push = pushView(DATA);
   state.jiraSite = cfg.jiraSite ?? null;
   state.modelChoices = cfg.modelChoices;
   state.defaultModel = (cfg.models.free ?? cfg.models.default).model;
@@ -264,6 +275,7 @@ server.listen(PORT, '127.0.0.1', () => {
     catch (e: any) { console.error('review queue:', e.message); }
     try { endClosedTickets({ cfg, host, dataDir: DATA }); }
     catch (e: any) { console.error('close sessions:', e.message); }
+    try { pushTick(); } catch (e: any) { console.error('push:', e.message); }
     try { if (relayStep({ cfg, host, dataDir: DATA, terminal: () => (state.agents as any)?.relay }).ticked) publish(); }
     catch (e: any) { console.error('relay host:', e.message); }
   }, 20_000);

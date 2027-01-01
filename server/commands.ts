@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { type Config, ROOT, readJson } from './core.ts';
+import { checkPushUrl, Pusher, readPush, savePush } from './push.ts';
 import { readRelay, readStop, readVms, type ReviewRequest } from './readers.ts';
 import { LAB_ACTIONS, labCommand, lineFolder, type LabAction, type LabParams, type LabRunner } from './labruns.ts';
 import type { SessionHost, SessionKind } from './sessions.ts';
@@ -359,7 +360,24 @@ export const COMMANDS: Record<string, Command> = {
     },
   },
   'session.stop': { confirm: true, run(ctx, p) { ctx.host.stop(str(p, 'id')); } },
-  'session.remove': { confirm: false, run(ctx, p) { ctx.host.remove(str(p, 'id')); } },
+  // Phone push: save or clear the topic URL (kept in data\push.json, outside git), or send one test message.
+  'push.set': {
+    confirm: false,
+    run(ctx, p) {
+      const url = typeof p.url === 'string' ? p.url.trim() : '';
+      if (!url) { savePush(ctx.dataDir, {}); return { message: 'Phone push turned off.' }; }
+      savePush(ctx.dataDir, { url: checkPushUrl(url), enabled: true });
+      return { message: 'Phone push saved. Send a test to check it.' };
+    },
+  },
+  'push.test': {
+    confirm: false,
+    async run(ctx) {
+      if (!readPush(ctx.dataDir).url) throw new Error('Save a push URL first.');
+      await new Pusher(ctx.dataDir).send(`test:${Date.now()}`, 'Dev Cockpit test', 'Phone push works.');
+      return { message: 'Test sent: check your phone.' };
+    },
+  },  'session.remove': { confirm: false, run(ctx, p) { ctx.host.remove(str(p, 'id')); } },
   // Tidy the list: drop every finished session (stopped or failed), and with stale=true also stop and drop the ones
   // that have waited for a reply more than a day. Live sessions and the hosted relay are never touched.
   'session.clear': {
