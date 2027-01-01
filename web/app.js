@@ -1306,6 +1306,27 @@ function sessionPurpose(s) {
     default: return p ? `Started with: ${p.length > 160 ? `${p.slice(0, 160)}…` : p}` : 'A free Claude session.';
   }
 }
+// The tickets, projects and PRs a session deals with: its own ticket or PR first, then what its log has named.
+const projectOf = key => (S.projects?.items || []).find(p => (p.tickets || []).includes(key));
+const prTicket = pr => { const r = (S.requests?.items || []).find(x => x.pr === pr), m = (S.prs?.items?.mine || []).find(x => x.PR === pr);
+  return (r && ticketIn(r.title)) || m?.Ticket || null; };
+function worksOn(s) {
+  // A review or ticket session has one subject; a PR-fix or relay session reads many PRs, so only the latest it named.
+  const own = /:([\w.-]+#\d+)$/.exec(s.subject || '')?.[1], many = ['pr-fix', 'relay', 'free'].includes(s.kind);
+  const refT = s.refs?.tickets || [], refP = s.refs?.prs || [];
+  const prs = own ? [own] : s.ticket ? refP.filter(p => prTicket(p) === s.ticket).slice(0, 3) : refP.slice(0, many ? 1 : 3);
+  const tickets = [...new Set([s.ticket, ...prs.map(prTicket), ...(own || s.ticket ? [] : refT.slice(0, many ? 1 : 3))].filter(Boolean))].slice(0, 3);
+  const projects = [...new Set(tickets.map(projectOf).filter(Boolean))];
+  if (!tickets.length && !prs.length) return null;
+  const known = k => (S.tickets?.items || []).some(t => t.ticket === k);
+  return el('div', { class: 'meta works-on' }, el('span', { class: 'muted small' }, own || s.ticket ? 'Works on:' : s.live ? 'Now on:' : 'Last on:'),
+    projects.map(p => chip(`project ${p.name}`, 'brand', p.goal || '')),
+    tickets.map(k => {
+      const j = jiraOf(k), label = `${k}${j?.status ? ` · ${j.status}` : ''}`, tip = j?.summary || '';
+      return known(k) ? el('a', { href: '#tickets', class: 'chip ticket', 'data-open-ticket': k, title: tip }, label) : chip(label, 'ticket', tip);
+    }),
+    prs.map(pr => { const u = prUrl(pr); return u ? el('button', { type: 'button', class: 'chip', 'data-open-pr': u, title: 'Open the PR review screen' }, pr) : chip(pr); }));
+}
 function sessionRow(s) {
   {
     const [label, cls] = STATUS[s.status] || [s.status, ''];
@@ -1317,6 +1338,7 @@ function sessionRow(s) {
         el('span', { class: 'muted small' }, [s.model?.replace(/^claude-/, ''), s.effort, s.costUsd ? `$${s.costUsd.toFixed(2)}` : '',
           `started ${ago(s.createdAt)}`, s.live && `last activity ${ago(s.updatedAt)}`].filter(Boolean).join(' · '))),
       el('div', { class: 'purpose muted small' }, sessionPurpose(s)),
+      worksOn(s),
       s.live ? progress(s) : el('div', { class: 'small' }, s.message ? `Last: ${s.message.replace(/[*_`#]+/g, '')}` : ''),
       p?.tool === 'AskUserQuestion' ? questionBox(s, p) : p ? el('div', { class: 'perm' },
         el('div', {}, 'Asks to use ', el('b', {}, p.tool)),

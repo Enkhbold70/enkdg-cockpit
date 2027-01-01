@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SessionHost, askOptions, replyAsk } from '../server/sessions.ts';
+import { SessionHost, addRefs, askOptions, replyAsk } from '../server/sessions.ts';
+
+test('addRefs keeps the tickets and PRs a session names, newest first, without repeats', () => {
+  const s: any = {};
+  addRefs(s, 'Working rp-dev-client#70 for rpi-845');
+  addRefs(s, 'Now https://github.com/acme/rp-dev-server/pull/66 (RPI-2089), then RPI-845 again');
+  assert.deepEqual(s.refs.tickets, ['RPI-845', 'RPI-2089']);
+  assert.deepEqual(s.refs.prs, ['rp-dev-server#66', 'rp-dev-client#70']);
+});
 
 test('a reply ending in a numbered choice gets one option per item; a plain report gets none', () => {
   const choice = 'Found two ways.\n\n1. **Draft the reply** to Ian\n2. Skip it for now\n\nWhich one should I do?';

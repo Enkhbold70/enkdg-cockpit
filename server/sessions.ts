@@ -20,6 +20,8 @@ export interface Session {
   options?: { key: string; label: string }[]; question?: string;
   /** What it was started with (the first message), so the list can say what the session is for. */
   prompt?: string;
+  /** Tickets and PRs the session has named so far (its prompt, replies and tool calls), newest first. */
+  refs?: { tickets: string[]; prs: string[] };
   pending: PendingPermission | null; costUsd: number; turns: number; env: Record<string, string>;
   /** End the process after the first finished turn (a one-off job such as one PR review). */
   oneShot?: boolean; subject?: string; permissionMode?: string;
@@ -55,6 +57,7 @@ export class SessionHost extends EventEmitter {
     // A restart of the cockpit leaves no live processes: mark them stopped (resumable).
     for (const s of this.sessions) {
       if (s.prompt == null) s.prompt = this.firstPrompt(s.id);
+      if (!s.refs) { s.refs = { tickets: [], prs: [] }; for (const l of this.readLog(s.id, 400)) addRefs(s, l.text); addRefs(s, `${s.ticket ?? ''} ${s.subject ?? ''}`); }
       if (s.status === 'working' || s.status === 'permission') {
         s.status = 'stopped'; s.pending = null; s.message = 'Stopped when the cockpit restarted. Send a message to resume.';
       }
@@ -240,6 +243,7 @@ export class SessionHost extends EventEmitter {
   }
   private log(s: Session, kind: LogLine['kind'], text: string) {
     const line: LogLine = { at: iso(), kind, text: text.slice(0, 8000) };
+    if (kind !== 'system' && kind !== 'error') addRefs(s, line.text);
     fs.appendFileSync(path.join(this.logDir, `${s.id}.jsonl`), JSON.stringify(line) + '\n');
     this.emit('log', s.id, line);
   }
@@ -250,6 +254,13 @@ export function killTree(p: ChildProcess) {
     if (process.platform === 'win32') spawn('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
     else p.kill();
   }
+}
+/** Remembers the RPI keys and repo#n PRs a text names, newest first, at most 8 of each. */
+export function addRefs(s: { refs?: { tickets: string[]; prs: string[] } }, text: string) {
+  const r = s.refs ??= { tickets: [], prs: [] };
+  const push = (list: string[], v: string) => { const i = list.indexOf(v); if (i >= 0) list.splice(i, 1); list.unshift(v); list.length = Math.min(list.length, 8); };
+  for (const m of String(text).matchAll(/\bRPI-\d{1,5}\b/gi)) push(r.tickets, m[0].toUpperCase());
+  for (const m of String(text).matchAll(/\b(rp-[\w-]+)(?:#|\/pull\/)(\d{1,5})\b/g)) push(r.prs, `${m[1]}#${m[2]}`);
 }
 export type AskKind = 'yesno' | 'yesall' | 'choice' | 'open';
 /** Reads the end of a reply: a plain yes/no question, a list answered by "yes to all" or numbers, a choice between
